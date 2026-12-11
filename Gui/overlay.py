@@ -5,12 +5,15 @@ import math
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLayout,
-                               QMenu, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractButton, QFrame, QHBoxLayout, QLabel, QLayout,
+    QMenu, QPushButton, QVBoxLayout, QWidget,
+)
 
 from Gui import theme
 from Src.params import GESTURE_NAMES
-from Gui.widgets import CameraView, OverlayWindow, app_pixmap, gesture_pixmap
+from Src.action_dispatcher import ActionDispatcher
+from Gui.widgets import CameraView, OverlayWindow, gesture_pixmap
 
 
 class HamburgerButton(QAbstractButton):
@@ -29,19 +32,22 @@ class HamburgerButton(QAbstractButton):
         p.setPen(QPen(QColor("white"), 3, Qt.SolidLine, Qt.RoundCap))
         c = r.center()
         for dy in (-8, 0, 8):
-            p.drawLine(int(c.x() - 10), int(c.y() + dy), int(c.x() + 10), int(c.y() + dy))
+            p.drawLine(
+                int(c.x() - 10), int(c.y() + dy),
+                int(c.x() + 10), int(c.y() + dy),
+            )
 
 
 class HudWindow(OverlayWindow):
-    """Hamburger menu only: User settings / Developer settings / Quit.
-    The gesture map lives in its own window (GestureMapWindow) so moving this menu never moves it."""
+    """Hamburger menu only: User settings / Developer settings / Quit."""
+
     userSettingsRequested = Signal()
     developerSettingsRequested = Signal()
     quitRequested = Signal()
 
     def __init__(self):
         super().__init__()
-        self.mode = "applications"
+        self.mode = "system_actions"
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSizeConstraint(QLayout.SetFixedSize)
@@ -51,23 +57,32 @@ class HudWindow(OverlayWindow):
         mh = QHBoxLayout(self.menu)
         mh.setContentsMargins(10, 10, 10, 10)
         mh.setSpacing(12)
+
         self.burger = HamburgerButton()
-        self.burger.clicked.connect(lambda: self.set_menu_open(not self._open))
+        self.burger.clicked.connect(
+            lambda: self.set_menu_open(not self._open)
+        )
+
         self.sep = QFrame()
         self.sep.setObjectName("vline")
         self.sep.setFixedWidth(1)
+
         self.items = QWidget()
         iv = QVBoxLayout(self.items)
         iv.setContentsMargins(0, 0, 0, 0)
         iv.setSpacing(4)
+
         self.btn_user = self._item("⚙   User settings")
         self.btn_dev = self._item("🛠   Developer settings")
         self.btn_quit = self._item("⏻   Quit")
+
         self.btn_user.clicked.connect(self.userSettingsRequested)
         self.btn_dev.clicked.connect(self.developerSettingsRequested)
         self.btn_quit.clicked.connect(self.quitRequested)
+
         for b in (self.btn_user, self.btn_dev, self.btn_quit):
             iv.addWidget(b)
+
         mh.addWidget(self.burger)
         mh.addWidget(self.sep)
         mh.addWidget(self.items)
@@ -106,14 +121,15 @@ class HudWindow(OverlayWindow):
 
 
 class GestureMapWindow(OverlayWindow):
-    """Separate, independently movable gesture list (gesture -> app icon / key)."""
+    """Separate, independently movable gesture-to-system-action list."""
 
     def __init__(self):
         super().__init__()
-        self.mode = "applications"
+        self.mode = "system_actions"
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSizeConstraint(QLayout.SetFixedSize)
+
         self.legend = QFrame()
         self.legend.setObjectName("legendPanel")
         self._lv = QVBoxLayout(self.legend)
@@ -122,36 +138,37 @@ class GestureMapWindow(OverlayWindow):
         root.addWidget(self.legend, 0, Qt.AlignLeft)
 
     def set_legend(self, mode, params):
-        """mode: 'applications' (gesture -> app icon) or 'video_player' (gesture -> key)."""
-        self.mode = mode
+        """Display the current gesture-to-system-function mapping."""
+        self.mode = "system_actions"
+
         while self._lv.count():
             w = self._lv.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        items = params["applications" if mode == "applications" else "video_player"]
-        for it in items:
+
+        for item in params.get("system_actions", []):
             row = QFrame()
             row.setObjectName("legendRow")
             h = QHBoxLayout(row)
             h.setContentsMargins(8, 4, 8, 4)
             h.setSpacing(10)
-            g = QLabel()
-            g.setPixmap(gesture_pixmap(it["gesture"], 28))
-            g.setToolTip(GESTURE_NAMES[it["gesture"]])
-            h.addWidget(g)
-            if mode == "applications":
-                a = QLabel()
-                a.setPixmap(app_pixmap(it.get("name", ""), it.get("path", ""), 26))
-                a.setToolTip(it.get("name", ""))
-                h.addWidget(a)
-            else:
-                k = QLabel(it.get("key", ""))
-                k.setObjectName("legendKey")
-                k.setAlignment(Qt.AlignCenter)
-                k.setToolTip(it.get("action", ""))
-                h.addWidget(k)
+
+            gesture = QLabel()
+            gesture.setPixmap(gesture_pixmap(item["gesture"], 28))
+            gesture.setToolTip(GESTURE_NAMES[item["gesture"]])
+            h.addWidget(gesture)
+
+            action = QLabel(
+                ActionDispatcher.ACTIONS.get(
+                    item.get("action", "none"),
+                    "No action",
+                )
+            )
+            action.setObjectName("legendKey")
+            h.addWidget(action)
             self._lv.addWidget(row)
-        self.legend.setVisible(bool(items))
+
+        self.legend.setVisible(bool(params.get("system_actions")))
         self.adjustSize()
         self.refresh_drag()
 
@@ -186,57 +203,89 @@ class CountdownRing(QWidget):
         p.setPen(QPen(QColor("#2e2e36"), 5))
         p.drawEllipse(r)
         p.setPen(QPen(QColor(theme.ORANGE2), 5, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(r, 90 * 16, int(-360 * 16 * max(0.0, min(1.0, self._rem / self._tot))))
+        p.drawArc(
+            r, 90 * 16,
+            int(-360 * 16 * max(0.0, min(1.0, self._rem / self._tot))),
+        )
+
         f = QFont("Segoe UI")
         f.setPixelSize(24)
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor("white"))
-        p.drawText(QRectF(0, 12, self.width(), 30), Qt.AlignCenter, str(max(0, math.ceil(self._rem))))
+        p.drawText(
+            QRectF(0, 12, self.width(), 30),
+            Qt.AlignCenter,
+            str(max(0, math.ceil(self._rem))),
+        )
+
         f.setPixelSize(9)
         f.setBold(False)
         p.setFont(f)
         p.setPen(QColor(theme.MUTED))
-        p.drawText(QRectF(0, 40, self.width(), 14), Qt.AlignCenter, "sec")
+        p.drawText(
+            QRectF(0, 40, self.width(), 14),
+            Qt.AlignCenter,
+            "sec",
+        )
 
 
 class ToastWindow(OverlayWindow):
-    """'GESTURE DETECTED' confirmation: HOLD to confirm / RELEASE to cancel + countdown ring."""
+    """Gesture confirmation toast with countdown ring."""
 
     def __init__(self):
         super().__init__()
         self.setFixedSize(700, 110)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+
         panel = QFrame()
         panel.setObjectName("toastPanel")
         outer.addWidget(panel)
+
         h = QHBoxLayout(panel)
         h.setContentsMargins(18, 14, 24, 14)
         h.setSpacing(18)
+
         self.icon = QLabel()
         self.icon.setFixedSize(80, 80)
         self.icon.setAlignment(Qt.AlignCenter)
-        self.icon.setStyleSheet("background:#1c1c22;border:1px solid #2e2e36;border-radius:14px;")
+        self.icon.setStyleSheet(
+            "background:#1c1c22;border:1px solid #2e2e36;border-radius:14px;"
+        )
         h.addWidget(self.icon)
+
         col = QVBoxLayout()
         col.setSpacing(2)
+
         self.head = QLabel()
-        self.head.setStyleSheet(f"color:{theme.AMBER};font-size:11px;font-weight:700;")
+        self.head.setStyleSheet(
+            f"color:{theme.AMBER};font-size:11px;font-weight:700;"
+        )
+
         self.title = QLabel()
         self.title.setStyleSheet("font-size:21px;font-weight:700;")
+
         pills = QHBoxLayout()
         pills.setSpacing(10)
-        for text, bg, bd in (("HOLD: confirm", "#0f3a24", theme.GREEN), ("RELEASE: cancel", "#4a1512", "#b3342b")):
-            l = QLabel(text)
-            l.setStyleSheet(f"background:{bg};border:2px solid {bd};border-radius:14px;"
-                            "padding:3px 16px;font-weight:700;font-size:13px;")
-            pills.addWidget(l)
+
+        for text, bg, bd in (
+            ("HOLD: confirm", "#0f3a24", theme.GREEN),
+            ("RELEASE: cancel", "#4a1512", "#b3342b"),
+        ):
+            label = QLabel(text)
+            label.setStyleSheet(
+                f"background:{bg};border:2px solid {bd};border-radius:14px;"
+                "padding:3px 16px;font-weight:700;font-size:13px;"
+            )
+            pills.addWidget(label)
+
         pills.addStretch()
         col.addWidget(self.head)
         col.addWidget(self.title)
         col.addLayout(pills)
         h.addLayout(col, 1)
+
         self.ring = CountdownRing()
         h.addWidget(self.ring)
         self._total = 3.0
@@ -244,11 +293,17 @@ class ToastWindow(OverlayWindow):
     def show_gesture(self, gid, action_text, total_seconds):
         self._total = float(total_seconds)
         self.icon.setPixmap(gesture_pixmap(gid, 54))
-        self.head.setText("GESTURE DETECTED: " + GESTURE_NAMES[gid].upper())
+        self.head.setText(
+            "GESTURE DETECTED: " + GESTURE_NAMES[gid].upper()
+        )
         self.title.setText(action_text)
         self.ring.set_value(self._total, self._total)
+
         scr = QGuiApplication.primaryScreen().availableGeometry()
-        self.move(scr.center().x() - self.width() // 2, scr.bottom() - self.height() - 20)
+        self.move(
+            scr.center().x() - self.width() // 2,
+            scr.bottom() - self.height() - 20,
+        )
         self.show()
         self.raise_()
 

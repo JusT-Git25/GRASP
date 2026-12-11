@@ -5,7 +5,6 @@ import os
 
 PARAMS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_params.json")
 
-# ---- the 6 supported gestures: 1..5 fingers + closed palm (=10) ----
 GESTURES = ["one", "two", "three", "four", "five", "fist"]
 GESTURE_NAMES = {
     "one": "One finger", "two": "Two fingers", "three": "Three fingers",
@@ -14,51 +13,60 @@ GESTURE_NAMES = {
 
 DEFAULTS = {
     "general": {
-        "show_confirmation": True,   # show gesture confirmation message
-        "hide_camera": False,        # hide the small live preview
-        "lock_windows": False,       # True = windows locked in place, False = movable
-        "show_gesture_map": True,    # gesture map window on / off
+        "show_confirmation": True,
+        "hide_camera": False,
+        "lock_windows": False,
+        "show_gesture_map": True,
+        "screenshot_dir": "screenshots",
     },
-    "windows": {"hud_pos": None, "camera_pos": None, "map_pos": None},   # remembered positions [x, y]
-
-    # Applications mode: gesture -> open program
-    "applications": [
-        {"gesture": "five",  "name": "Chrome",   "path": ""},
-        {"gesture": "two",   "name": "Telegram", "path": ""},
-        {"gesture": "one",   "name": "Discord",  "path": ""},
-        {"gesture": "fist",  "name": "Microsoft Edge", "path": ""},
-        {"gesture": "three", "name": "Steam",    "path": ""},
-        {"gesture": "four",  "name": "Firefox",  "path": ""},
+    "windows": {"hud_pos": None, "camera_pos": None, "map_pos": None},
+    "system_actions": [
+        {"gesture": "one", "action": "move_mouse"},
+        {"gesture": "two", "action": "left_click"},
+        {"gesture": "three", "action": "right_click"},
+        {"gesture": "four", "action": "scroll_up"},
+        {"gesture": "five", "action": "take_screenshot"},
+        {"gesture": "fist", "action": "none"},
     ],
-    # Video player mode: gesture -> key shortcut
-    "video_player": [
-        {"gesture": "five",  "key": "Space", "action": "Play / Pause"},
-        {"gesture": "one",   "key": "→",     "action": "Seek forward 10s"},
-        {"gesture": "two",   "key": "←",     "action": "Seek back 10s"},
-        {"gesture": "three", "key": "↑",     "action": "Volume up"},
-        {"gesture": "four",  "key": "↓",     "action": "Volume down"},
-        {"gesture": "fist",  "key": "F",     "action": "Fullscreen"},
-    ],
-
-    # ---- developer settings: only things that exist in classic_detector.py / skinDetect.py ----
     "camera": {
-        "index": 0,                                  # cv2.VideoCapture(0)
-        "auto_white_balance": False,                 # cap.set(CAP_PROP_AUTO_WB, 0)
-        "auto_exposure": False,                      # cap.set(CAP_PROP_AUTO_EXPOSURE, 0.25)
-        "show_fps": True, "show_landmarks": True, "show_hand_box": True,   # GUI drawing options
+        "index": 0,
+        "auto_white_balance": False,
+        "auto_exposure": False,
+        "show_fps": True,
+        "show_landmarks": True,
+        "show_hand_box": True,
     },
-    # classic_detector.py
     "tracking": {
-        "blur_kernel": 5,                            # cv2.GaussianBlur(frame, (5, 5), 0)
-        "motion_history": 500, "motion_var_threshold": 5,   # createBackgroundSubtractorMOG2(...)
-        "seed_dilate": 3, "skin_close": 1, "join_k": 5, "outline_sigma": 3,
-        "min_area": 600,                             # MIN_AREA
+        "blur_kernel": 5,
+        "motion_history": 500,
+        "motion_var_threshold": 5,
+        "seed_dilate": 3,
+        "skin_close": 1,
+        "join_k": 5,
+        "outline_sigma": 3,
+        "min_area": 600,
     },
-    # skinDetect.py (SkinDetector arguments)
+    "model": {
+        "enabled": True,
+        "model_path": "models/hand_landmarker.task",
+        "num_hands": 1,
+        "min_detection_confidence": 0.8,
+        "min_hand_presence_confidence": 0.8,
+        "min_tracking_confidence": 0.8,
+        "gate_enabled": True,
+        "gate_active_seconds": 3.0,
+        "gesture_stable_frames": 3,
+    },
     "skin": {
         "rebuild_interval": 100,
-        "coverage": 0.07, "cov_min": 0.05, "cov_max": 0.40, "step": 0.15,
-        "frac_lo": 0.20, "frac_hi": 0.70, "pct_lo": 4, "pct_hi": 94,
+        "coverage": 0.07,
+        "cov_min": 0.05,
+        "cov_max": 0.40,
+        "step": 0.15,
+        "frac_lo": 0.20,
+        "frac_hi": 0.70,
+        "pct_lo": 4,
+        "pct_hi": 94,
     },
 }
 

@@ -9,12 +9,16 @@ from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
-import mediapipe as mp
+
+try:
+    import mediapipe as mp
+except ImportError:  # Allow the classic detector to run without the optional model dependency.
+    mp = None
 
 
 
 
-MODEL_PATH = "/home/john/Downloads/hand_landmarker.task"
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "hand_landmarker.task")
 
 
 class TrackerUnavailable(RuntimeError):
@@ -73,11 +77,12 @@ class HandTracker(ABC):
 
 class MediaPipeHandTracker(HandTracker):
 
-    def __init__(self, model_path: str = MODEL_PATH):
+    def __init__(self, model_path: str = MODEL_PATH, params: Optional[dict] = None):
 
         super().__init__()
 
-        self.model_path = model_path
+        self.params = dict(params or {})
+        self.model_path = model_path or self.params.get("model_path", MODEL_PATH)
         self.landmarker = None
 
     def prepare(self) -> None:
@@ -90,6 +95,9 @@ class MediaPipeHandTracker(HandTracker):
             raise TrackerUnavailable(
                 f"Hand landmark model not found: {self.model_path}"
             )
+
+        if mp is None:
+            raise TrackerUnavailable("MediaPipe is not installed. Run: pip install mediapipe")
 
         try:
 
@@ -104,11 +112,10 @@ class MediaPipeHandTracker(HandTracker):
                     mp.tasks.vision.RunningMode.IMAGE
                 ),
 
-                num_hands=1,
-
-                min_hand_detection_confidence=0.8,
-                min_hand_presence_confidence=0.8,
-                min_tracking_confidence=0.8
+                num_hands=int(self.params.get("num_hands", 1)),
+                min_hand_detection_confidence=float(self.params.get("min_detection_confidence", 0.8)),
+                min_hand_presence_confidence=float(self.params.get("min_hand_presence_confidence", 0.8)),
+                min_tracking_confidence=float(self.params.get("min_tracking_confidence", 0.8))
             )
 
             self.landmarker = (

@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QLineEdit,
                                QVBoxLayout, QWidget)
 
 from Src.params import DEFAULTS, save_parameters
@@ -46,6 +46,19 @@ SECTIONS = [
         ("skin", "frac_hi", "Skin fraction high (frac_hi)", "float", 0.0, 1.0, 0.01, 2),
         ("skin", "pct_lo", "Brightness percentile low (pct_lo)", "int", 0, 100, 1),
         ("skin", "pct_hi", "Brightness percentile high (pct_hi)", "int", 0, 100, 1),
+    ]),
+    ("Gesture model (MediaPipe)", False, [
+        ("model", "enabled", "Enable gesture recognition model", "bool"),
+        ("model", "model_path", "Hand landmark model file", "text"),
+        ("model", "num_hands", "Maximum hands", "int", 1, 2, 1),
+        ("model", "min_detection_confidence", "Detection confidence", "float", 0.0, 1.0, 0.05, 2),
+        ("model", "min_hand_presence_confidence", "Hand presence confidence", "float", 0.0, 1.0, 0.05, 2),
+        ("model", "min_tracking_confidence", "Tracking confidence", "float", 0.0, 1.0, 0.05, 2),
+        ("model", "gesture_stable_frames", "Frames required to confirm gesture", "int", 1, 30, 1),
+    ]),
+    ("Hand activation gate", False, [
+        ("model", "gate_enabled", "Enable classic detector as model gate", "bool"),
+        ("model", "gate_active_seconds", "Keep model active after hand presence (seconds)", "float", 0.1, 30.0, 0.1, 1),
     ]),
 ]
 LIVE_OPTIONS = {("camera", "show_fps"), ("camera", "show_landmarks"), ("camera", "show_hand_box")}
@@ -143,6 +156,10 @@ class DeveloperSettingsDialog(DialogWindow):
                 w.setObjectName("plainCombo")
                 w.addItems(f[4])
                 w.setFixedSize(120, 30)
+            elif kind == "text":
+                w = QLineEdit()
+                w.setObjectName("field")
+                w.setMinimumWidth(190)
             else:
                 w = make_spin(kind, *f[4:])
             self._w[(group, key)] = w
@@ -159,6 +176,8 @@ class DeveloperSettingsDialog(DialogWindow):
                 w.setChecked(bool(v))
             elif isinstance(w, QComboBox):
                 w.setCurrentText(str(v))
+            elif isinstance(w, QLineEdit):
+                w.setText(str(v))
             else:
                 w.setValue(v)
 
@@ -168,6 +187,8 @@ class DeveloperSettingsDialog(DialogWindow):
                 v = w.isChecked()
             elif isinstance(w, QComboBox):
                 v = w.currentText()
+            elif isinstance(w, QLineEdit):
+                v = w.text().strip()
             else:
                 v = w.value()
             if (g, k) == ("tracking", "blur_kernel"):
@@ -213,7 +234,7 @@ class DeveloperSettingsDialog(DialogWindow):
         self.applied.emit(self._params)
 
     def _reset(self):
-        for g in ("camera", "tracking", "skin"):
+        for g in ("camera", "tracking", "skin", "model"):
             self._params[g] = copy.deepcopy(DEFAULTS[g])
         self._load()
         save_parameters(self._params)       # defaults written to the json straight away

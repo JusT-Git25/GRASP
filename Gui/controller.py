@@ -14,18 +14,19 @@ from Gui.user_settings import UserSettingsDialog
 
 
 class GestureGui(QObject):
-    parametersApplied = Signal(dict)     # emitted after Apply / Reset (params already saved to json)
+    parametersApplied = Signal(dict)
     quitRequested = Signal()
 
     def __init__(self, params=None):
         super().__init__()
-        self.params = params or load_parameters()      # user json if present, else defaults
+        self.params = params or load_parameters()
         locked = lambda: self.params["general"]["lock_windows"]
 
         self.hud, self.gmap = HudWindow(), GestureMapWindow()
         self.preview, self.toast = CameraPreviewWindow(), ToastWindow()
         self.user_dlg = UserSettingsDialog(self.params)
         self.dev_dlg = DeveloperSettingsDialog(self.params)
+
         for w in (self.hud, self.gmap, self.preview, self.toast):
             w.enable_drag(locked)
 
@@ -43,14 +44,19 @@ class GestureGui(QObject):
         self._backend = None
         self._apply_params()
 
-    # ------------------------------------------------------------ public API for the project
     def show(self):
         scr = QGuiApplication.primaryScreen().availableGeometry()
         w = self.params["windows"]
         self.hud.move(self._pos(w["hud_pos"], QPoint(scr.left() + 24, scr.top() + 24)))
-        self.preview.move(self._pos(w["camera_pos"],
-                                    QPoint(scr.right() - self.preview.width() - 24, scr.top() + 24)))
-        self.gmap.move(self._pos(w["map_pos"], QPoint(scr.left() + 24, scr.top() + 24 + 80)))
+        self.preview.move(
+            self._pos(
+                w["camera_pos"],
+                QPoint(scr.right() - self.preview.width() - 24, scr.top() + 24),
+            )
+        )
+        self.gmap.move(
+            self._pos(w["map_pos"], QPoint(scr.left() + 24, scr.top() + 24 + 80))
+        )
         self.hud.show()
         self._update_map_visibility()
         self._update_preview_visibility()
@@ -60,11 +66,9 @@ class GestureGui(QObject):
         self.dev_dlg.view.set_frame(img)
 
     def set_mask(self, img: QImage):
-        """Hand mask only (kept for compatibility)."""
         self.dev_dlg.test.set_masks(hand=img)
 
     def set_masks(self, skin=None, motion=None, hand=None):
-        """The three black/white views of classic_detector: skin, motion (seed), hand mask."""
         self.dev_dlg.test.set_masks(skin, motion, hand)
 
     def set_test_status(self, text: str):
@@ -75,18 +79,15 @@ class GestureGui(QObject):
         self.dev_dlg.view.set_fps(fps)
 
     def set_shapes(self, contours=None, lines=None, points=None):
-        """Hand outline / hull lines / points, normalised 0..1 (drawn like classic_detector.py)."""
         for v in (self.preview.view, self.dev_dlg.view):
             v.set_shapes(contours, lines, points)
 
     def set_detection(self, box=None, landmarks=None, confidence=None, label=""):
-        """box=(x,y,w,h) and landmarks=[(x,y)..] normalised 0..1 of the frame."""
         for v in (self.preview.view, self.dev_dlg.view):
             v.set_detection(box, landmarks, confidence, label)
 
-    def set_mode(self, mode):
-        """'applications' or 'video_player' -> changes what the gesture list shows."""
-        self.gmap.set_legend(mode, self.params)
+    def set_mode(self, mode=None):
+        self.gmap.set_legend("system_actions", self.params)
 
     def show_gesture(self, gesture_id, action_text, hold_seconds):
         if self.params["general"]["show_confirmation"]:
@@ -98,7 +99,6 @@ class GestureGui(QObject):
     def hide_gesture(self):
         self.toast.hide_toast()
 
-    # ------------------------------------------------------------ internals
     @staticmethod
     def _pos(saved, default):
         if saved:
@@ -115,7 +115,11 @@ class GestureGui(QObject):
         save_parameters(self.params)
 
     def _open(self, which):
-        dlg, other = (self.user_dlg, self.dev_dlg) if which == "user" else (self.dev_dlg, self.user_dlg)
+        dlg, other = (
+            (self.user_dlg, self.dev_dlg)
+            if which == "user"
+            else (self.dev_dlg, self.user_dlg)
+        )
         other.hide()
         dlg.open_dialog()
         self.hud.set_active_item(which)
@@ -125,13 +129,13 @@ class GestureGui(QObject):
     def _dialog_closed(self):
         if not (self.user_dlg.isVisible() or self.dev_dlg.isVisible()):
             self.hud.set_menu_open(False)
-        self._apply_params()                       # drop un-applied live previews
+        self._apply_params()
         self._update_preview_visibility()
 
     def _on_applied(self, _):
         self._apply_params()
         if self._backend:
-            self._apply_backend()                  # json was just saved by the dialog
+            self._apply_backend()
         self.parametersApplied.emit(self.params)
 
     def _update_map_visibility(self):
@@ -139,7 +143,10 @@ class GestureGui(QObject):
         self.gmap.setVisible(on and self.hud.isVisible())
 
     def _update_preview_visibility(self):
-        show = not self.params["general"]["hide_camera"] and not self.dev_dlg.isVisible()
+        show = (
+            not self.params["general"]["hide_camera"]
+            and not self.dev_dlg.isVisible()
+        )
         self.preview.setVisible(show and self.hud.isVisible())
 
     def _apply_params(self):
@@ -150,100 +157,130 @@ class GestureGui(QObject):
         self._update_map_visibility()
         self._update_preview_visibility()
 
-    # ------------------------------------------------------------ calls into skinDetect.py / classic_detector.py
     def start_backend(self):
-        """Feed the GUI by calling the functions that already exist in the two backend files:
-        SkinDetector.process, classic_detector.clean_hand_contour and smooth_contour.
-        The backend files read their values with params.load_parameters(), so the json is saved
-        first and the modules are re-imported after every Apply."""
+        """Start the camera loop. Vision and action logic live in Src.GesturePipeline."""
         import cv2
-        self._backend = dict(cv2=cv2, cap=None, cam=None, t=time.time(), fps=0.0)
+        from Gui.widgets import bgr_to_qimage, gray_to_qimage
+        from Src.gesture_pipeline import GesturePipeline
+
+        self._backend = {
+            "cv2": cv2,
+            "cap": None,
+            "cam": None,
+            "t": time.time(),
+            "fps": 0.0,
+            "pipeline": GesturePipeline(self.params),
+            "to_img": bgr_to_qimage,
+            "to_gray": gray_to_qimage,
+            "last_toast": None,
+        }
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._backend_frame)
-        self._apply_backend()
+        self._open_camera()
         self._timer.start(1)
 
+    def _open_camera(self):
+        b = self._backend
+        if not b:
+            return
+        c = self.params["camera"]
+        cam = (c["index"], c["auto_white_balance"], c["auto_exposure"])
+        if cam == b["cam"]:
+            return
+        if b["cap"]:
+            b["cap"].release()
+        b["cam"] = cam
+        b["cap"] = b["cv2"].VideoCapture(c["index"])
+        b["cap"].set(
+            b["cv2"].CAP_PROP_AUTO_WB,
+            1 if c["auto_white_balance"] else 0,
+        )
+        b["cap"].set(
+            b["cv2"].CAP_PROP_AUTO_EXPOSURE,
+            0.75 if c["auto_exposure"] else 0.25,
+        )
+
     def stop_backend(self):
-        if self._backend and self._backend["cap"]:
+        if not self._backend:
+            return
+        if getattr(self, "_timer", None):
+            self._timer.stop()
+        if self._backend["cap"]:
             self._backend["cap"].release()
+        self._backend["pipeline"].close()
 
     def _apply_backend(self):
-        import importlib
-        from Gui.widgets import bgr_to_qimage, gray_to_qimage
-        b, cv2 = self._backend, self._backend["cv2"]
-        self.save_now()                                    # backend reads this json
-        import Src.skinDetect as skinDetect, Src.classic_detector as classic_detector          # re-import so they read the new json
-        importlib.reload(skinDetect)
-        importlib.reload(classic_detector)
-        b["cd"], b["skin"] = classic_detector, skinDetect.SkinDetector()
-        t, c = self.params["tracking"], self.params["camera"]
-        b["bs"] = cv2.createBackgroundSubtractorMOG2(history=t["motion_history"],
-                                                     varThreshold=t["motion_var_threshold"],
-                                                     detectShadows=False)
-        b["to_img"] = (bgr_to_qimage, gray_to_qimage)
-        cam = (c["index"], c["auto_white_balance"], c["auto_exposure"])
-        if cam != b["cam"]:
-            b["cam"] = cam
-            if b["cap"]:
-                b["cap"].release()
-            b["cap"] = cv2.VideoCapture(c["index"])
-            b["cap"].set(cv2.CAP_PROP_AUTO_WB, 1 if c["auto_white_balance"] else 0)
-            b["cap"].set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75 if c["auto_exposure"] else 0.25)
+        if not self._backend:
+            return
+        self.save_now()
+        self._backend["pipeline"].reconfigure(self.params)
+        self._backend["last_toast"] = None
+        self._open_camera()
 
     def _backend_frame(self):
-        """One pass of the classic_detector.main() loop; results go to the GUI."""
         b = self._backend
-        cv2, cd = b["cv2"], b["cd"]
-        if not b["cap"] or not b["cap"].isOpened():
+        if not b or not b["cap"] or not b["cap"].isOpened():
+            self.set_test_status(
+                "Camera unavailable — check the camera index and connection."
+            )
             return
+
         ok, frame = b["cap"].read()
         if not ok:
             return
-        to_img, to_gray = b["to_img"]
-        frame = cv2.flip(frame, 1)
-        h, w = frame.shape[:2]
-        blur = cv2.GaussianBlur(frame, (self.params["tracking"]["blur_kernel"],) * 2, 0)
-        skin, _ = b["skin"].process(blur)                                      # skinDetect.py
-        seed = cv2.dilate(b["bs"].apply(blur, learningRate=-1), cd.K_SEED)
-        skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, cd.K_SKIN)
-        combined = cv2.morphologyEx(cv2.bitwise_and(skin, seed), cv2.MORPH_CLOSE, cd.K_SKIN)
-        mask = cd.clean_hand_contour(combined)                                 # classic_detector.py
-        self.set_frame(to_img(frame))
-        self.set_masks(to_gray(skin), to_gray(seed), to_gray(mask))
 
-        contours, lines, pts, found, biggest = [], [], [], 0, 0
-        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        for cnt in cnts:
-            area = cv2.contourArea(cnt)
-            biggest = max(biggest, area)
-            if area < cd.MIN_AREA:
-                continue
-            found += 1
-            cnt = cd.smooth_contour(cnt, cd.OUTLINE_SIGMA)                     # classic_detector.py
-            contours.append([(q[0][0] / w, q[0][1] / h) for q in cnt])
-            M = cv2.moments(cnt)
-            if M["m00"] <= 0:
-                continue
-            cx, cy = int(M["m10"] / M["m00"]), int(M["m01"] / M["m00"])
-            pts.append(((cx / w, cy / h), "centroid"))
-            hull = cv2.convexHull(cnt, returnPoints=False)
-            try:
-                defects = cv2.convexityDefects(cnt, hull) if len(hull) > 3 else None
-            except cv2.error:
-                defects = None
-            for s_, e_, f_, d_ in (defects.reshape(-1, 4) if defects is not None else []):
-                if d_ / 256.0 < 5:
-                    continue
-                st, en, far = cnt[s_][0], cnt[e_][0], cnt[f_][0]
-                if st[1] > cy or en[1] > cy:
-                    continue
-                lines.append(((st[0] / w, st[1] / h), (en[0] / w, en[1] / h)))
-                pts += [((far[0] / w, far[1] / h), "far"), ((st[0] / w, st[1] / h), "tip"),
-                        ((en[0] / w, en[1] / h), "tip")]
-        self.set_shapes(contours, lines, pts)
+        cv2 = b["cv2"]
+        frame = cv2.flip(frame, 1)
+
+        try:
+            result = b["pipeline"].process(frame)
+        except Exception as exc:
+            self.set_test_status(f"Pipeline error: {exc}")
+            return
+
+        obs = result.observation
+        self.set_frame(b["to_img"](frame))
+
+        if obs is not None:
+            self.set_masks(
+        b["to_gray"](obs.skin),
+        b["to_gray"](obs.seed),
+        b["to_gray"](obs.mask),
+    )
+            self.set_shapes(obs.contours, obs.lines, obs.points)
+        else:
+            self.set_masks()
+            self.set_shapes()
+
+        hand = result.hand
+        if hand is not None:
+            self.set_detection(hand.bbox(), hand.xy(), hand.score, hand.handedness)
+        else:
+            self.set_detection()
+
         now = time.time()
         b["fps"] = 0.9 * b["fps"] + 0.1 / max(now - b["t"], 1e-3)
         b["t"] = now
         self.set_fps(b["fps"])
-        self.set_test_status(f"{found} hand blob(s) found" if found else
-                             f"no hand: biggest blob {int(biggest)} < MIN_AREA {cd.MIN_AREA}")
+
+        status = obs.describe() if obs is not None else "Classic detector disabled"
+        if result.error:
+            status += f" | model: {result.error}"
+        else:
+            status += " | model active" if result.gate_active else " | model gated"
+
+        if result.gesture:
+            status += f" | gesture: {result.gesture}"
+
+        self.set_test_status(status)
+
+        if result.gesture and result.action_text and b["last_toast"] != result.gesture:
+            self.show_gesture(
+                result.gesture,
+                result.action_text,
+                self.params["model"]["gate_active_seconds"],
+            )
+            b["last_toast"] = result.gesture
+        elif not result.gesture:
+            b["last_toast"] = None
+            self.hide_gesture()
