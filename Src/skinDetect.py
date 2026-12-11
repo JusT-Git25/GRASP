@@ -1,7 +1,7 @@
 # skin_detector.py
 import cv2
 import numpy as np
-from Src.params import load_parameters
+from .params import load_parameters
 # a performance improvement can be using lut and precomputed values
 class SkinDetector:
 

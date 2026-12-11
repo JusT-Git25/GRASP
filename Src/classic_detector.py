@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
-from Src.skinDetect import SkinDetector
-from Src.params import load_parameters
+from .skinDetect import SkinDetector
+from .params import load_parameters
 
 
 
