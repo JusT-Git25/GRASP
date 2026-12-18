@@ -8,16 +8,16 @@
   },
   "windows": {
     "hud_pos": [
-      94,
-      56
+      54,
+      52
     ],
     "camera_pos": [
-      1255,
-      56
+      1502,
+      97
     ],
     "map_pos": [
-      94,
-      136
+      22,
+      251
     ]
   },
   "system_actions": [
@@ -44,6 +44,22 @@
     {
       "gesture": "fist",
       "action": "none"
+    },
+    {
+      "gesture": "thumbs_up",
+      "action": "volume_up"
+    },
+    {
+      "gesture": "thumbs_down",
+      "action": "volume_down"
+    },
+    {
+      "gesture": "ok_sign",
+      "action": "drag"
+    },
+    {
+      "gesture": "pinch",
+      "action": "zoom"
     }
   ],
   "camera": {
@@ -64,12 +80,12 @@
     "skin_close": 1,
     "join_k": 5,
     "outline_sigma": 3,
-    "min_area": 600.0
+    "min_area": 600
   },
   "model": {
     "enabled": true,
     "model_path": "models/hand_landmarker.task",
-    "num_hands": 1,
+    "num_hands": 2,
     "min_detection_confidence": 0.65,
     "min_hand_presence_confidence": 0.65,
     "min_tracking_confidence": 0.6,
@@ -87,5 +103,55 @@
     "frac_hi": 0.7,
     "pct_lo": 4,
     "pct_hi": 94
+  },
+  "gestures": {
+    "static_extended_enabled": true,
+    "dynamic_enabled": true,
+    "pinch_enabled": true,
+    "two_hand_zoom_enabled": true,
+    "drag_enabled": true,
+    "swipe_enabled": true,
+    "confidence_threshold": 0.65,
+    "finger_extend_ratio": 1.08,
+    "thumb_extend_ratio": 1.08,
+    "ok_pinch_ratio": 0.45,
+    "thumb_vertical_ratio": 0.35,
+    "history_size": 24,
+    "history_window_s": 0.85,
+    "swipe_min_disp": 1.4,
+    "swipe_min_velocity": 1.8,
+    "swipe_dominance": 1.6,
+    "wave_min_reversals": 3,
+    "wave_min_amp": 0.45,
+    "circle_min_points": 12,
+    "circle_min_sweep_rad": 4.4,
+    "push_pull_scale_delta": 0.32,
+    "dynamic_cooldown_s": 0.45,
+    "pinch_close_ratio": 0.42,
+    "pinch_open_ratio": 0.62,
+    "zoom_min_scale": 0.5,
+    "zoom_max_scale": 3.0,
+    "zoom_smoothing": 0.35,
+    "zoom_cooldown_s": 0.35,
+    "zoom_step_threshold": 0.08,
+    "zoom_min_hand_separation": 0.12,
+    "zoom_confirm_frames": 2,
+    "actions": {
+      "thumbs_up": "volume_up",
+      "thumbs_down": "volume_down",
+      "ok_sign": "drag",
+      "rock": "none",
+      "call_me": "none",
+      "swipe_left": "none",
+      "swipe_right": "none",
+      "swipe_up": "scroll_up",
+      "swipe_down": "scroll_down",
+      "wave": "none",
+      "circle": "none",
+      "push": "none",
+      "pull": "none",
+      "pinch_drag": "drag",
+      "pinch_zoom": "zoom"
+    }
   }
 }

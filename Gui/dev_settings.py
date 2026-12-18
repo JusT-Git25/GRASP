@@ -192,7 +192,10 @@ class DeveloperSettingsDialog(DialogWindow):
             else:
                 v = w.value()
             if (g, k) == ("tracking", "blur_kernel"):
+                v = int(v)
                 v += 1 - v % 2                  # GaussianBlur needs an odd size
+            elif (g, k) == ("camera", "index"):
+                v = int(v)
             self._params[g][k] = v
 
     def _preview_options(self):

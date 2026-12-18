@@ -3,12 +3,25 @@ import copy
 import json
 import os
 
+from .gestures.gesture_config import DEFAULT_GESTURE_CONFIG
+
 PARAMS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_params.json")
 
-GESTURES = ["one", "two", "three", "four", "five", "fist"]
+GESTURES = [
+    "one", "two", "three", "four", "five", "fist",
+    "thumbs_up", "thumbs_down", "ok_sign", "pinch", "pinch_zoom", "rock", "call_me",
+    "swipe_left", "swipe_right", "swipe_up", "swipe_down",
+    "wave", "circle", "push", "pull",
+]
 GESTURE_NAMES = {
     "one": "One finger", "two": "Two fingers", "three": "Three fingers",
     "four": "Four fingers", "five": "Five fingers", "fist": "Closed palm",
+    "thumbs_up": "Thumbs up", "thumbs_down": "Thumbs down",
+    "ok_sign": "OK sign", "rock": "Rock / horns", "call_me": "Call me",
+    "pinch": "Pinch", "pinch_zoom": "Pinch-to-zoom",
+    "swipe_left": "Swipe left", "swipe_right": "Swipe right",
+    "swipe_up": "Swipe up", "swipe_down": "Swipe down",
+    "wave": "Wave", "circle": "Circle", "push": "Push", "pull": "Pull",
 }
 
 DEFAULTS = {
@@ -27,6 +40,10 @@ DEFAULTS = {
         {"gesture": "four", "action": "scroll_up"},
         {"gesture": "five", "action": "take_screenshot"},
         {"gesture": "fist", "action": "none"},
+        {"gesture": "thumbs_up", "action": "volume_up"},
+        {"gesture": "thumbs_down", "action": "volume_down"},
+        {"gesture": "ok_sign", "action": "drag"},
+        {"gesture": "pinch", "action": "zoom"},
     ],
     "camera": {
         "index": 0,
@@ -51,7 +68,7 @@ DEFAULTS = {
     "model": {
         "enabled": True,
         "model_path": "models/hand_landmarker.task",
-        "num_hands": 1,
+        "num_hands": 2,
         "min_detection_confidence": 0.65,
         "min_hand_presence_confidence": 0.65,
         "min_tracking_confidence": 0.6,
@@ -70,6 +87,7 @@ DEFAULTS = {
         "pct_lo": 4,
         "pct_hi": 94,
     },
+    "gestures": copy.deepcopy(DEFAULT_GESTURE_CONFIG),
 }
 
 
