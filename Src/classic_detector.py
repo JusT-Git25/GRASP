@@ -2,29 +2,25 @@ import cv2
 import numpy as np
 from .skinDetect import SkinDetector
 from .params import load_parameters
-
-
+from .hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
 
 params = load_parameters()
 camera, tracking = params["camera"], params["tracking"]
 
-SEED_DILATE    = tracking["seed_dilate"]
+SEED_DILATE = tracking["seed_dilate"]
 SKIN_CLOSE = tracking["skin_close"]
-MIN_AREA       = tracking["min_area"]
-OUTLINE_SIGMA  = tracking["outline_sigma"]
-JOIN_K = tracking["join_k"]   
+MIN_AREA = tracking["min_area"]
+OUTLINE_SIGMA = tracking["outline_sigma"]
+JOIN_K = tracking["join_k"]
+
+K_SEED = elliptical_kernel(SEED_DILATE)
+K_SKIN = elliptical_kernel(SKIN_CLOSE)
+K_JOIN = elliptical_kernel(JOIN_K)
 
 
-K_SEED = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SEED_DILATE, SEED_DILATE))
-K_SKIN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SKIN_CLOSE, SKIN_CLOSE))
-K_JOIN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (JOIN_K, JOIN_K))
-
-
-def fill_enclosed(mask):
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    out = np.zeros_like(mask)
-    cv2.drawContours(out, cnts, -1, 255, thickness=cv2.FILLED)
-    return out
+def clean_hand_contour(mask):
+    """Fill enclosed holes, close small gaps, and smooth edges (used by HandGate)."""
+    return clean_hand_mask(mask, join_kernel=K_JOIN, blur_k=3)
 
 
 def smooth_contour(cnt, sigma):
@@ -38,17 +34,6 @@ def smooth_contour(cnt, sigma):
     x = np.convolve(padded[:, 0], k, mode="valid")
     y = np.convolve(padded[:, 1], k, mode="valid")
     return np.stack([x, y], axis=1).round().astype(np.int32).reshape(-1, 1, 2)
-
-
-def clean_hand_contour(mask):
-    """mask -> (single clean contour or None, cleaned mask)"""
-    m = fill_enclosed(mask)                                  # 1. enclosed holes
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, K_JOIN)  # 2. join fragments/notches
-    m = fill_enclosed(m)                                     # 3. holes the join created
-                      
-    m = cv2.medianBlur(m, 3)                                 # 5. de-jag the edge
-    
-    return  m             
 
 
 def main():
@@ -78,9 +63,8 @@ def main():
         skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, K_SKIN)
         combined = cv2.bitwise_and(skin, seed)
 
-   
         combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, K_SKIN)
-        combined=clean_hand_contour(combined)
+        combined = clean_hand_mask(combined, join_kernel=K_JOIN, blur_k=3)
     
         contours, _ = cv2.findContours(combined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
 
@@ -91,28 +75,13 @@ def main():
                             continue  # skip speckle
             cnt=smooth_contour(cnt,OUTLINE_SIGMA)
             M = cv2.moments(cnt)
+            cy = int(M["m01"] / M["m00"]) if M["m00"] > 0 else 0
             if M["m00"] > 0:
                 cx = int(M["m10"] / M["m00"])
-                cy = int(M["m01"] / M["m00"])
                 cv2.circle(frame, (cx, cy), 8, (255, 0, 255), -1)
 
-            
-            
-            hull = cv2.convexHull(cnt,returnPoints = False)
-            defects = cv2.convexityDefects(cnt,hull)
- 
-           
-            if defects is not None:
-                defects = defects.reshape(-1, 4)      # (N,1,4) or (N,4) -> (N,4)
-            for s, e, f, d in defects:
-                if d / 256.0 < 5:                 # ignore shallow dents
-                    continue
-                start=tuple(cnt[s][0]) #start of defect
-                end=tuple(cnt[e][0]) # end of defect
-                far=tuple(cnt[f][0]) #deepes point in the defect (between fingers)
-                if start[1]>cy or end[1]>cy:
-                    continue
-                cv2.line(frame, start,end, (255, 255, 0), 2)
+            for start, end, far in find_convexity_defects(cnt, cy, min_depth=5.0):
+                cv2.line(frame, start, end, (255, 255, 0), 2)
                 cv2.circle(frame, far, 5, (0, 0, 255), -1)
                 cv2.circle(frame, start, 10, (125, 0, 255), -1)
                 cv2.circle(frame, end, 10, (125, 0, 255), -1)

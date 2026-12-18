@@ -5,13 +5,16 @@ and pipeline results; it does not own vision or timing logic.
 """
 from __future__ import annotations
 
-import importlib
 import time
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
 import cv2
 import numpy as np
+
+from .hand_utils import clean_hand_mask, elliptical_kernel
+from .skinDetect import SkinDetector
+from bgsub import FrozenBackground
 
 Point = Tuple[float, float]
 
@@ -45,41 +48,60 @@ class ClassicHandDetector:
         self.reconfigure(params)
 
     def reconfigure(self, params: dict) -> None:
-        import Src.skinDetect as skin_mod
-        import Src.classic_detector as cd
-        importlib.reload(skin_mod)
-        importlib.reload(cd)
         tracking = params["tracking"]
-        self._cd = cd
-        self._skin = skin_mod.SkinDetector()
+        self._skin = SkinDetector(config=params.get("skin"))
+        self._k_seed = elliptical_kernel(int(tracking["seed_dilate"]))
+        self._k_skin = elliptical_kernel(int(tracking["skin_close"]))
+        self._k_join = elliptical_kernel(int(tracking["join_k"]))
+        self._min_area = float(tracking["min_area"])
+        self._outline_sigma = float(tracking["outline_sigma"])
         self._blur = max(1, int(tracking["blur_kernel"]))
         if self._blur % 2 == 0:
             self._blur += 1
-        self._bg = cv2.createBackgroundSubtractorMOG2(
-            history=int(tracking["motion_history"]),
-            varThreshold=int(tracking["motion_var_threshold"]),
-            detectShadows=False,
+        self._bg = FrozenBackground(
+            alpha=0.01,
+            diff_thresh=max(10, int(tracking["motion_var_threshold"]) * 3),
+            protect_k=31,
+            median_k=5,
         )
+        self._last_mask = None
 
-    def observe(self, frame: np.ndarray) -> HandObservation:
-        cd = self._cd
-        h, w = frame.shape[:2]
-        blur = cv2.GaussianBlur(frame, (self._blur, self._blur), 0)
+    def observe(self, frame: np.ndarray, compute_visuals: bool = True) -> HandObservation:
+        from .classic_detector import smooth_contour
+
+        orig_h, orig_w = frame.shape[:2]
+        if orig_w > 320:
+            scale = 320.0 / orig_w
+            w, h = 320, max(1, int(round(orig_h * scale)))
+            work = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+            area_scale = (w * h) / float(orig_w * orig_h)
+        else:
+            w, h = orig_w, orig_h
+            work = frame
+            area_scale = 1.0
+
+        blur = cv2.GaussianBlur(work, (self._blur, self._blur), 0)
         skin, _ = self._skin.process(blur)
-        seed = cv2.dilate(self._bg.apply(blur, learningRate=-1), cd.K_SEED)
-        skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, cd.K_SKIN)
-        combined = cv2.morphologyEx(cv2.bitwise_and(skin, seed), cv2.MORPH_CLOSE, cd.K_SKIN)
-        mask = cd.clean_hand_contour(combined)
-        obs = HandObservation(skin=skin, seed=seed, mask=mask, min_area=cd.MIN_AREA)
+        motion, protected = self._bg.apply(blur, self._last_mask)
+        seed = cv2.dilate(motion, self._k_seed)
+        if self._last_mask is not None:
+            seed = cv2.bitwise_or(seed, protected)
+        skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, self._k_skin)
+        combined = cv2.morphologyEx(cv2.bitwise_and(skin, seed), cv2.MORPH_CLOSE, self._k_skin)
+        mask = clean_hand_mask(combined, join_kernel=self._k_join, blur_k=3)
+        obs = HandObservation(skin=skin, seed=seed, mask=mask, min_area=self._min_area)
 
+        min_area_scaled = self._min_area * area_scale
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for contour in contours:
             area = cv2.contourArea(contour)
-            obs.biggest = max(obs.biggest, area)
-            if area < cd.MIN_AREA:
+            obs.biggest = max(obs.biggest, area / area_scale)
+            if area < min_area_scaled:
                 continue
             obs.found += 1
-            contour = cd.smooth_contour(contour, cd.OUTLINE_SIGMA)
+            if not compute_visuals:
+                continue
+            contour = smooth_contour(contour, self._outline_sigma)
             obs.contours.append([(float(p[0][0]) / w, float(p[0][1]) / h) for p in contour])
             moments = cv2.moments(contour)
             if moments["m00"] <= 0:
@@ -98,13 +120,12 @@ class ClassicHandDetector:
                 if depth / 256.0 < 5:
                     continue
                 start, end, far = contour[start_i][0], contour[end_i][0], contour[far_i][0]
-                if start[1] > cy or end[1] > cy:
-                    continue
                 a = (float(start[0]) / w, float(start[1]) / h)
                 b = (float(end[0]) / w, float(end[1]) / h)
                 f = (float(far[0]) / w, float(far[1]) / h)
                 obs.lines.append((a, b))
                 obs.points.extend(((f, "far"), (a, "tip"), (b, "tip")))
+        self._last_mask = mask if obs.present else None
         return obs
 
 

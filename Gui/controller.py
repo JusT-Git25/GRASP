@@ -2,9 +2,11 @@
 This is the only object the rest of the project needs to talk to."""
 from __future__ import annotations
 
+import copy
+import threading
 import time
 
-from PySide6.QtCore import QObject, QPoint, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 
 from Gui.dev_settings import DeveloperSettingsDialog
@@ -16,6 +18,8 @@ from Gui.user_settings import UserSettingsDialog
 class GestureGui(QObject):
     parametersApplied = Signal(dict)
     quitRequested = Signal()
+    _frameReady = Signal(object)
+    _statusReady = Signal(str)
 
     def __init__(self, params=None):
         super().__init__()
@@ -42,6 +46,10 @@ class GestureGui(QObject):
         self.preview.moved.connect(lambda p: self._remember("camera_pos", p))
         self.gmap.moved.connect(lambda p: self._remember("map_pos", p))
         self._backend = None
+        self._preview_visible = False
+        self._dev_visible = False
+        self._frameReady.connect(self._on_frame_ready)
+        self._statusReady.connect(self.set_test_status)
         self._apply_params()
 
     def show(self):
@@ -62,29 +70,40 @@ class GestureGui(QObject):
         self._update_preview_visibility()
 
     def set_frame(self, img: QImage):
-        self.preview.view.set_frame(img)
-        self.dev_dlg.view.set_frame(img)
+        if self.preview.isVisible():
+            self.preview.view.set_frame(img)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.view.set_frame(img)
 
     def set_mask(self, img: QImage):
-        self.dev_dlg.test.set_masks(hand=img)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.test.set_masks(hand=img)
 
     def set_masks(self, skin=None, motion=None, hand=None):
-        self.dev_dlg.test.set_masks(skin, motion, hand)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.test.set_masks(skin, motion, hand)
 
     def set_test_status(self, text: str):
-        self.dev_dlg.test.set_status(text)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.test.set_status(text)
 
     def set_fps(self, fps: float):
-        self.preview.view.set_fps(fps)
-        self.dev_dlg.view.set_fps(fps)
+        if self.preview.isVisible():
+            self.preview.view.set_fps(fps)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.view.set_fps(fps)
 
     def set_shapes(self, contours=None, lines=None, points=None):
-        for v in (self.preview.view, self.dev_dlg.view):
-            v.set_shapes(contours, lines, points)
+        if self.preview.isVisible():
+            self.preview.view.set_shapes(contours, lines, points)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.view.set_shapes(contours, lines, points)
 
     def set_detection(self, box=None, landmarks=None, confidence=None, label=""):
-        for v in (self.preview.view, self.dev_dlg.view):
-            v.set_detection(box, landmarks, confidence, label)
+        if self.preview.isVisible():
+            self.preview.view.set_detection(box, landmarks, confidence, label)
+        if self.dev_dlg.isVisible():
+            self.dev_dlg.view.set_detection(box, landmarks, confidence, label)
 
     def set_mode(self, mode=None):
         self.gmap.set_legend("system_actions", self.params)
@@ -148,6 +167,8 @@ class GestureGui(QObject):
             and not self.dev_dlg.isVisible()
         )
         self.preview.setVisible(show and self.hud.isVisible())
+        self._preview_visible = self.preview.isVisible()
+        self._dev_visible = self.dev_dlg.isVisible()
 
     def _apply_params(self):
         c = self.params["camera"]
@@ -158,129 +179,268 @@ class GestureGui(QObject):
         self._update_preview_visibility()
 
     def start_backend(self):
-        """Start the camera loop. Vision and action logic live in Src.GesturePipeline."""
+        """Start threaded camera capture and vision processing off the GUI thread."""
         import cv2
         from Gui.widgets import bgr_to_qimage, gray_to_qimage
         from Src.gesture_pipeline import GesturePipeline
 
+        try:
+            pipeline = GesturePipeline(copy.deepcopy(self.params))
+        except Exception as exc:
+            pipeline = None
+            self.set_test_status(f"Pipeline init error: {exc}")
+
         self._backend = {
             "cv2": cv2,
-            "cap": None,
-            "cam": None,
-            "t": time.time(),
-            "fps": 0.0,
-            "pipeline": GesturePipeline(self.params),
+            "pipeline": pipeline,
             "to_img": bgr_to_qimage,
             "to_gray": gray_to_qimage,
             "last_toast": None,
+            "stop_event": threading.Event(),
+            "frame_lock": threading.Lock(),
+            "frame_event": threading.Event(),
+            "latest_frame": None,
+            "cam_lock": threading.Lock(),
+            "cam_cfg": self._camera_config(self.params),
+            "reconfig_lock": threading.Lock(),
+            "pending_params": None,
+            "cam_thread": None,
+            "vision_thread": None,
         }
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._backend_frame)
-        self._open_camera()
-        self._timer.start(1)
+        cam_thread = threading.Thread(target=self._camera_loop, name="GRASP-Camera", daemon=True)
+        vision_thread = threading.Thread(target=self._vision_loop, name="GRASP-Vision", daemon=True)
+        self._backend["cam_thread"] = cam_thread
+        self._backend["vision_thread"] = vision_thread
+        cam_thread.start()
+        vision_thread.start()
 
-    def _open_camera(self):
+    @staticmethod
+    def _camera_config(params: dict) -> tuple:
+        c = params["camera"]
+        return (
+            int(c["index"]),
+            int(c.get("width", 640)),
+            int(c.get("height", 480)),
+            bool(c["auto_white_balance"]),
+            bool(c["auto_exposure"]),
+        )
+
+    def _open_camera_handle(self, cfg: tuple):
+        cv2 = self._backend["cv2"]
+        idx, width, height, auto_wb, auto_exp = cfg
+        cap = cv2.VideoCapture(idx)
+        if not cap or not cap.isOpened():
+            if cap:
+                cap.release()
+            return None
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        cap.set(cv2.CAP_PROP_AUTO_WB, 1 if auto_wb else 0)
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75 if auto_exp else 0.25)
+        return cap
+
+    def _camera_loop(self):
         b = self._backend
-        if not b:
-            return
-        c = self.params["camera"]
-        cam = (c["index"], c["auto_white_balance"], c["auto_exposure"])
-        if cam == b["cam"]:
-            return
-        if b["cap"]:
-            b["cap"].release()
-        b["cam"] = cam
-        b["cap"] = b["cv2"].VideoCapture(c["index"])
-        b["cap"].set(
-            b["cv2"].CAP_PROP_AUTO_WB,
-            1 if c["auto_white_balance"] else 0,
-        )
-        b["cap"].set(
-            b["cv2"].CAP_PROP_AUTO_EXPOSURE,
-            0.75 if c["auto_exposure"] else 0.25,
-        )
+        cv2 = b["cv2"]
+        stop_event = b["stop_event"]
+        cap = None
+        active_cfg = None
+
+        try:
+            while not stop_event.is_set():
+                with b["cam_lock"]:
+                    desired_cfg = b["cam_cfg"]
+
+                if cap is None or not cap.isOpened() or desired_cfg != active_cfg:
+                    if cap is not None:
+                        cap.release()
+                    cap = self._open_camera_handle(desired_cfg)
+                    active_cfg = desired_cfg
+                    if cap is None:
+                        self._statusReady.emit(
+                            "Camera unavailable — check the camera index and connection."
+                        )
+                        stop_event.wait(2.0)
+                        continue
+
+                ok, frame = cap.read()
+                if not ok:
+                    cap.release()
+                    cap = None
+                    stop_event.wait(0.05)
+                    continue
+
+                flipped = cv2.flip(frame, 1)
+                with b["frame_lock"]:
+                    b["latest_frame"] = flipped
+                b["frame_event"].set()
+        finally:
+            if cap is not None:
+                cap.release()
+
+    def _vision_loop(self):
+        b = self._backend
+        stop_event = b["stop_event"]
+        frame_event = b["frame_event"]
+        last_t = time.monotonic()
+        fps = 0.0
+
+        try:
+            while not stop_event.is_set():
+                if not frame_event.wait(timeout=0.1):
+                    continue
+                frame_event.clear()
+                if stop_event.is_set():
+                    break
+
+                with b["frame_lock"]:
+                    frame = b["latest_frame"]
+                    b["latest_frame"] = None
+                if frame is None:
+                    continue
+
+                with b["reconfig_lock"]:
+                    pending = b["pending_params"]
+                    b["pending_params"] = None
+
+                if pending is not None:
+                    try:
+                        if b["pipeline"] is None:
+                            from Src.gesture_pipeline import GesturePipeline
+                            b["pipeline"] = GesturePipeline(pending)
+                        else:
+                            b["pipeline"].reconfigure(pending)
+                    except Exception as exc:
+                        self._statusReady.emit(f"Config error: {exc}")
+
+                pipeline = b["pipeline"]
+                if pipeline is None:
+                    continue
+
+                dev_vis = self._dev_visible
+                prev_vis = self._preview_visible
+
+                try:
+                    result = pipeline.process(frame, need_visuals=dev_vis)
+                except Exception as exc:
+                    self._statusReady.emit(f"Pipeline error: {exc}")
+                    continue
+
+                now = time.monotonic()
+                fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-3)
+                last_t = now
+
+                obs = result.observation
+                frame_img = b["to_img"](frame) if (prev_vis or dev_vis) else None
+                masks = None
+                if dev_vis and obs is not None:
+                    masks = (
+                        b["to_gray"](obs.skin),
+                        b["to_gray"](obs.seed),
+                        b["to_gray"](obs.mask),
+                    )
+
+                shapes = None
+                if (prev_vis or dev_vis) and obs is not None and (obs.contours or obs.lines or obs.points):
+                    shapes = (obs.contours, obs.lines, obs.points)
+
+                hand = result.hand
+                detection = (hand.bbox(), hand.xy(), hand.score, hand.handedness) if hand is not None else None
+
+                status = ""
+                if dev_vis:
+                    status = obs.describe() if obs is not None else "Classic detector disabled"
+                    if result.error:
+                        status += f" | model: {result.error}"
+                    else:
+                        status += " | model active" if result.gate_active else " | model gated"
+                    if result.gesture:
+                        status += f" | gesture: {result.gesture}"
+
+                self._frameReady.emit({
+                    "frame_img": frame_img,
+                    "masks": masks,
+                    "shapes": shapes,
+                    "detection": detection,
+                    "fps": fps,
+                    "status": status,
+                    "gesture": result.gesture,
+                    "pending_gesture": result.pending_gesture,
+                    "action_text": result.action_text,
+                    "confirm_remaining": result.confirm_remaining,
+                })
+        finally:
+            if b["pipeline"] is not None:
+                b["pipeline"].close()
 
     def stop_backend(self):
         if not self._backend:
             return
-        if getattr(self, "_timer", None):
-            self._timer.stop()
-        if self._backend["cap"]:
-            self._backend["cap"].release()
-        self._backend["pipeline"].close()
+        b = self._backend
+        b["stop_event"].set()
+        b["frame_event"].set()
+        for key in ("vision_thread", "cam_thread"):
+            t = b.get(key)
+            if t is not None and t.is_alive():
+                t.join(timeout=2.0)
 
     def _apply_backend(self):
         if not self._backend:
             return
         self.save_now()
-        self._backend["pipeline"].reconfigure(self.params)
-        self._backend["last_toast"] = None
-        self._open_camera()
-
-    def _backend_frame(self):
         b = self._backend
-        if not b or not b["cap"] or not b["cap"].isOpened():
-            self.set_test_status(
-                "Camera unavailable — check the camera index and connection."
-            )
+        with b["cam_lock"]:
+            b["cam_cfg"] = self._camera_config(self.params)
+        with b["reconfig_lock"]:
+            b["pending_params"] = copy.deepcopy(self.params)
+        b["last_toast"] = None
+
+    def _on_frame_ready(self, data: dict):
+        b = self._backend
+        if not b:
             return
 
-        ok, frame = b["cap"].read()
-        if not ok:
-            return
+        if data["frame_img"] is not None:
+            self.set_frame(data["frame_img"])
 
-        cv2 = b["cv2"]
-        frame = cv2.flip(frame, 1)
+        if self._dev_visible:
+            if data["masks"] is not None:
+                self.set_masks(*data["masks"])
+            else:
+                self.set_masks()
 
-        try:
-            result = b["pipeline"].process(frame)
-        except Exception as exc:
-            self.set_test_status(f"Pipeline error: {exc}")
-            return
-
-        obs = result.observation
-        self.set_frame(b["to_img"](frame))
-
-        if obs is not None:
-            self.set_masks(
-        b["to_gray"](obs.skin),
-        b["to_gray"](obs.seed),
-        b["to_gray"](obs.mask),
-    )
-            self.set_shapes(obs.contours, obs.lines, obs.points)
+        if data["shapes"] is not None:
+            self.set_shapes(*data["shapes"])
         else:
-            self.set_masks()
             self.set_shapes()
 
-        hand = result.hand
-        if hand is not None:
-            self.set_detection(hand.bbox(), hand.xy(), hand.score, hand.handedness)
+        if data["detection"] is not None:
+            self.set_detection(*data["detection"])
         else:
             self.set_detection()
 
-        now = time.time()
-        b["fps"] = 0.9 * b["fps"] + 0.1 / max(now - b["t"], 1e-3)
-        b["t"] = now
-        self.set_fps(b["fps"])
+        self.set_fps(data["fps"])
+        if data["status"]:
+            self.set_test_status(data["status"])
 
-        status = obs.describe() if obs is not None else "Classic detector disabled"
-        if result.error:
-            status += f" | model: {result.error}"
-        else:
-            status += " | model active" if result.gate_active else " | model gated"
-
-        if result.gesture:
-            status += f" | gesture: {result.gesture}"
-
-        self.set_test_status(status)
-
-        if result.gesture and result.action_text and b["last_toast"] != result.gesture:
+        pending = data["pending_gesture"]
+        gesture = data["gesture"]
+        action_text = data["action_text"]
+        if pending and action_text:
+            hold_total = max(0.05, float(self.params["model"].get("action_hold_seconds", 0.4)))
+            if b["last_toast"] != pending:
+                self.show_gesture(pending, action_text, hold_total)
+                b["last_toast"] = pending
+            self.update_countdown(data["confirm_remaining"])
+        elif gesture and action_text and b["last_toast"] != gesture:
             self.show_gesture(
-                result.gesture,
-                result.action_text,
+                gesture,
+                action_text,
                 self.params["model"]["gate_active_seconds"],
             )
-            b["last_toast"] = result.gesture
-        elif not result.gesture:
+            self.update_countdown(0.0)
+            b["last_toast"] = gesture
+        elif not gesture:
             b["last_toast"] = None
             self.hide_gesture()

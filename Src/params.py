@@ -3,12 +3,25 @@ import copy
 import json
 import os
 
+from .gestures.gesture_config import DEFAULT_GESTURE_CONFIG
+
 PARAMS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_params.json")
 
-GESTURES = ["one", "two", "three", "four", "five", "fist"]
+GESTURES = [
+    "one", "two", "three", "four", "five", "fist",
+    "thumbs_up", "thumbs_down", "ok_sign", "pinch", "pinch_zoom", "rock", "call_me",
+    "swipe_left", "swipe_right", "swipe_up", "swipe_down",
+    "wave", "circle", "push", "pull",
+]
 GESTURE_NAMES = {
     "one": "One finger", "two": "Two fingers", "three": "Three fingers",
     "four": "Four fingers", "five": "Five fingers", "fist": "Closed palm",
+    "thumbs_up": "Thumbs up", "thumbs_down": "Thumbs down",
+    "ok_sign": "OK sign", "rock": "Rock / horns", "call_me": "Call me",
+    "pinch": "Pinch", "pinch_zoom": "Pinch-to-zoom",
+    "swipe_left": "Swipe left", "swipe_right": "Swipe right",
+    "swipe_up": "Swipe up", "swipe_down": "Swipe down",
+    "wave": "Wave", "circle": "Circle", "push": "Push", "pull": "Pull",
 }
 
 DEFAULTS = {
@@ -27,9 +40,15 @@ DEFAULTS = {
         {"gesture": "four", "action": "scroll_up"},
         {"gesture": "five", "action": "take_screenshot"},
         {"gesture": "fist", "action": "none"},
+        {"gesture": "thumbs_up", "action": "volume_up"},
+        {"gesture": "thumbs_down", "action": "volume_down"},
+        {"gesture": "ok_sign", "action": "drag"},
+        {"gesture": "pinch", "action": "zoom"},
     ],
     "camera": {
         "index": 0,
+        "width": 640,
+        "height": 480,
         "auto_white_balance": False,
         "auto_exposure": False,
         "show_fps": True,
@@ -49,10 +68,10 @@ DEFAULTS = {
     "model": {
         "enabled": True,
         "model_path": "models/hand_landmarker.task",
-        "num_hands": 1,
-        "min_detection_confidence": 0.8,
-        "min_hand_presence_confidence": 0.8,
-        "min_tracking_confidence": 0.8,
+        "num_hands": 2,
+        "min_detection_confidence": 0.65,
+        "min_hand_presence_confidence": 0.65,
+        "min_tracking_confidence": 0.6,
         "gate_enabled": True,
         "gate_active_seconds": 3.0,
         "gesture_stable_frames": 3,
@@ -68,6 +87,7 @@ DEFAULTS = {
         "pct_lo": 4,
         "pct_hi": 94,
     },
+    "gestures": copy.deepcopy(DEFAULT_GESTURE_CONFIG),
 }
 
 
@@ -91,7 +111,29 @@ def load_parameters(path=PARAMS_FILE):
             user = json.load(f)
     except (OSError, ValueError):
         return copy.deepcopy(DEFAULTS)
-    return _merge(DEFAULTS, user)
+    if not isinstance(user, dict):
+        return copy.deepcopy(DEFAULTS)
+    merged = _merge(DEFAULTS, user)
+    merged["system_actions"] = [
+        item for item in merged.get("system_actions", [])
+        if isinstance(item, dict) and item.get("gesture") in GESTURES
+    ]
+    try:
+        merged["camera"]["index"] = int(merged["camera"]["index"])
+    except (TypeError, ValueError):
+        merged["camera"]["index"] = DEFAULTS["camera"]["index"]
+
+    tr = merged["tracking"]
+    for key in ("blur_kernel", "seed_dilate", "skin_close", "join_k", "motion_history", "motion_var_threshold"):
+        try:
+            tr[key] = max(1, int(tr[key]))
+        except (TypeError, ValueError):
+            tr[key] = DEFAULTS["tracking"][key]
+    try:
+        tr["min_area"] = max(0.0, float(tr["min_area"]))
+    except (TypeError, ValueError):
+        tr["min_area"] = DEFAULTS["tracking"]["min_area"]
+    return merged
 
 
 def save_parameters(params, path=PARAMS_FILE):

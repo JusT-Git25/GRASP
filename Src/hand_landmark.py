@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -64,7 +65,7 @@ class HandTracker(ABC):
 
     @abstractmethod
     def process(
-        self, bgr: np.ndarray
+        self, bgr: np.ndarray, timestamp_ms: Optional[int] = None
     ) -> Optional[HandLandmarks]:
         pass
 
@@ -84,6 +85,7 @@ class MediaPipeHandTracker(HandTracker):
         self.params = dict(params or {})
         self.model_path = model_path or self.params.get("model_path", MODEL_PATH)
         self.landmarker = None
+        self._last_timestamp_ms = 0
 
     def prepare(self) -> None:
         """Initialize MediaPipe HandLandmarker."""
@@ -109,7 +111,7 @@ class MediaPipeHandTracker(HandTracker):
                 base_options=base_options,
 
                 running_mode=(
-                    mp.tasks.vision.RunningMode.IMAGE
+                    mp.tasks.vision.RunningMode.VIDEO
                 ),
 
                 num_hands=int(self.params.get("num_hands", 1)),
@@ -122,6 +124,7 @@ class MediaPipeHandTracker(HandTracker):
                 mp.tasks.vision.HandLandmarker
                 .create_from_options(options)
             )
+            self._last_timestamp_ms = 0
 
         except Exception as e:
 
@@ -129,98 +132,78 @@ class MediaPipeHandTracker(HandTracker):
                 f"Failed to initialize MediaPipe: {e}"
             ) from e
 
-    def process(
-        self, bgr: np.ndarray
-    ) -> Optional[HandLandmarks]:
-        """Process a BGR frame and return hand landmarks."""
+    def process_all(
+        self, bgr: np.ndarray, timestamp_ms: Optional[int] = None
+    ) -> List[HandLandmarks]:
+        """Process a BGR frame and return landmarks for all detected hands."""
 
         if self.landmarker is None:
             self.prepare()
 
         if bgr is None or bgr.size == 0:
-            return None
+            return []
 
-        # OpenCV uses BGR, MediaPipe expects RGB.
-        rgb = cv2.cvtColor(
-            bgr,
-            cv2.COLOR_BGR2RGB
-        )
+        ts = int(time.monotonic() * 1000) if timestamp_ms is None else int(timestamp_ms)
+        if ts <= self._last_timestamp_ms:
+            ts = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = ts
 
-        # Convert to MediaPipe Image.
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=rgb
-        )
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
         try:
-
-            result = self.landmarker.detect(mp_image)
-
+            result = self.landmarker.detect_for_video(mp_image, ts)
         except Exception as e:
+            raise TrackerUnavailable(f"MediaPipe processing failed: {e}") from e
 
-            raise TrackerUnavailable(
-                f"MediaPipe processing failed: {e}"
-            ) from e
-
-        # No hand detected.
         if not result.hand_landmarks:
-            return None
+            return []
 
-        # Extract first detected hand.
-        landmarks = result.hand_landmarks[0]
+        hands: List[HandLandmarks] = []
+        world_list = result.hand_world_landmarks or []
+        handed_list = result.handedness or []
 
-        points = np.array(
-            [
-                [lm.x, lm.y, lm.z]
-                for lm in landmarks
-            ],
-            dtype=np.float32
-        )
+        for idx, landmarks in enumerate(result.hand_landmarks):
+            points = np.array([[lm.x, lm.y, lm.z] for lm in landmarks], dtype=np.float32)
+            if idx < len(world_list):
+                world_points = np.array(
+                    [[lm.x, lm.y, lm.z] for lm in world_list[idx]],
+                    dtype=np.float32,
+                )
+            else:
+                world_points = np.zeros((21, 3), dtype=np.float32)
 
-        # Extract 3D world landmarks.
-        if result.hand_world_landmarks:
+            handedness = ""
+            score = 1.0
+            if idx < len(handed_list) and handed_list[idx]:
+                category = handed_list[idx][0]
+                handedness = category.category_name
+                score = category.score
 
-            world_landmarks = result.hand_world_landmarks[0]
-
-            world_points = np.array(
-                [
-                    [lm.x, lm.y, lm.z]
-                    for lm in world_landmarks
-                ],
-                dtype=np.float32
+            hands.append(
+                HandLandmarks(
+                    points=points,
+                    world_points=world_points,
+                    handedness=handedness,
+                    score=score,
+                )
             )
 
-        else:
+        # Keep hand ordering stable left-to-right by wrist x.
+        hands.sort(key=lambda h: float(h.points[0][0]))
+        return hands
 
-            world_points = np.zeros(
-                (21, 3),
-                dtype=np.float32
-            )
-
-        # Extract handedness and confidence.
-        handedness = ""
-        score = 1.0
-
-        if result.handedness:
-
-            category = result.handedness[0][0]
-
-            handedness = category.category_name
-            score = category.score
-
-        return HandLandmarks(
-            points=points,
-            world_points=world_points,
-            handedness=handedness,
-            score=score
-        )
+    def process(
+        self, bgr: np.ndarray, timestamp_ms: Optional[int] = None
+    ) -> Optional[HandLandmarks]:
+        """Process a BGR frame and return landmarks for the primary hand."""
+        hands = self.process_all(bgr, timestamp_ms=timestamp_ms)
+        return hands[0] if hands else None
 
     def reset(self) -> None:
-        """
-        IMAGE mode does not maintain temporal tracking state.
-        Nothing needs to be reset.
-        """
-        pass
+        """Reset temporal tracking state by closing the VIDEO-mode landmarker."""
+        self.close()
+        self._last_timestamp_ms = 0
 
     def close(self) -> None:
         """Release MediaPipe resources."""

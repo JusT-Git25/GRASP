@@ -192,40 +192,8 @@ class Toggle(QAbstractButton):
 
 
 # ----------------------------------------------------------------- icons
-@lru_cache(maxsize=256)
-def gesture_pixmap(gid: str, size: int) -> QPixmap:
-    """Hand icon: 1..5 fingers or closed palm (drawn in code, no image files)."""
-    dpr = 2
-    pm = QPixmap(size * dpr, size * dpr)
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.scale(size / 100, size / 100)
-
-    n_up = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 4, "fist": 0}[gid]
-    paths = []
-    palm = QPainterPath()
-    palm.addRoundedRect(QRectF(20, 46, 58, 46), 20, 20)
-    paths.append(palm)
-    tops = [12, 4, 10, 22]
-    for i, x in enumerate([22, 37, 52, 67]):
-        f = QPainterPath()
-        if i < n_up:
-            f.addRoundedRect(QRectF(x, tops[i], 13, 60 - tops[i]), 6.5, 6.5)
-        else:                                   # folded finger = knuckle bump
-            f.addRoundedRect(QRectF(x, 40, 13, 22), 6.5, 6.5)
-        paths.append(f)
-    if gid == "five":                            # thumb out
-        t = QPainterPath()
-        t.addRoundedRect(QRectF(-7, -30, 14, 42), 7, 7)
-        tr = QTransform()
-        tr.translate(22, 78)
-        tr.rotate(-38)
-        paths.append(tr.map(t))
-
-    outline, fill = QColor("#8a5a12"), QColor("#ffc93c")
-    p.setPen(QPen(outline, 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+def _draw_paths(p: QPainter, paths, outline: QColor, fill: QColor, width: float = 5.0):
+    p.setPen(QPen(outline, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(outline)
     for pa in paths:
         p.drawPath(pa)
@@ -233,13 +201,176 @@ def gesture_pixmap(gid: str, size: int) -> QPixmap:
     p.setBrush(fill)
     for pa in paths:
         p.drawPath(pa)
-    if gid != "five":                            # tucked thumb
-        th = QPainterPath()
-        th.addRoundedRect(QRectF(24, 62, 32, 14), 7, 7)
-        p.setPen(QPen(outline, 2))
-        p.setBrush(fill)
-        p.drawPath(th)
-    p.end()
+
+
+@lru_cache(maxsize=256)
+def gesture_pixmap(gid: str, size: int) -> QPixmap:
+    """Hand / gesture icon (drawn in code, no image files)."""
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    try:
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(size / 100, size / 100)
+
+        outline, fill = QColor("#8a5a12"), QColor("#ffc93c")
+
+        if gid in ("thumbs_up", "thumbs_down"):
+            if gid == "thumbs_down":
+                p.translate(0, 100)
+                p.scale(1, -1)
+            paths = []
+            # Wrist cuff on the left (YouTube thumbs-up style)
+            cuff = QPainterPath()
+            cuff.addRoundedRect(QRectF(12, 46, 16, 38), 6, 6)
+            paths.append(cuff)
+            # Angled thumb rising from top-left of fist
+            thumb = QPainterPath()
+            thumb.moveTo(32, 46)
+            thumb.quadTo(40, 28, 44, 14)
+            thumb.quadTo(46, 8, 53, 10)
+            thumb.quadTo(58, 12, 55, 24)
+            thumb.lineTo(52, 40)
+            thumb.closeSubpath()
+            paths.append(thumb)
+            # Fist body
+            palm = QPainterPath()
+            palm.addRoundedRect(QRectF(32, 40, 44, 44), 12, 12)
+            paths.append(palm)
+            # Four curled finger knuckles on the right edge
+            for y, w_f in ((40, 20), (51, 22), (62, 20), (73, 17)):
+                bump = QPainterPath()
+                bump.addRoundedRect(QRectF(62, y, w_f, 10), 5, 5)
+                paths.append(bump)
+            _draw_paths(p, paths, outline, fill)
+
+        elif gid == "ok_sign":
+            p.setFont(QFont("Segoe UI Emoji", 66))
+            p.drawText(QRectF(0, 0, 100, 100), Qt.AlignCenter, "\U0001f44c")
+
+        elif gid in ("pinch", "pinch_zoom"):
+            p.setFont(QFont("Segoe UI Emoji", 66))
+            p.drawText(QRectF(0, 0, 100, 100), Qt.AlignCenter, "\U0001f90f")
+            if gid == "pinch_zoom":
+                p.setPen(QPen(QColor("#ff9a3c"), 4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawLine(14, 18, 28, 18)
+                p.drawLine(72, 18, 86, 18)
+
+        elif gid == "call_me":
+            paths = []
+            palm = QPainterPath()
+            palm.addRoundedRect(QRectF(22, 46, 44, 38), 14, 14)
+            paths.append(palm)
+            # Thumb up-left
+            th = QPainterPath()
+            th.addRoundedRect(QRectF(30, 14, 15, 38), 7.5, 7.5)
+            paths.append(th)
+            # Curled middle three fingers
+            for y in (46, 58, 70):
+                bump = QPainterPath()
+                bump.addRoundedRect(QRectF(54, y, 18, 11), 5.5, 5.5)
+                paths.append(bump)
+            # Pinky extended down-right
+            pk = QPainterPath()
+            pk.addRoundedRect(QRectF(52, 74, 36, 12), 6, 6)
+            tr = QTransform()
+            tr.translate(54, 78)
+            tr.rotate(16)
+            tr.translate(-54, -78)
+            paths.append(tr.map(pk))
+            _draw_paths(p, paths, outline, fill)
+
+        elif gid == "rock":
+            paths = []
+            palm = QPainterPath()
+            palm.addRoundedRect(QRectF(20, 46, 58, 46), 20, 20)
+            paths.append(palm)
+            # Index (0) and Pinky (3) up, Middle (1) and Ring (2) folded
+            tops = [12, 4, 10, 20]
+            for i, x in enumerate([22, 37, 52, 67]):
+                f = QPainterPath()
+                if i in (0, 3):
+                    f.addRoundedRect(QRectF(x, tops[i], 13, 60 - tops[i]), 6.5, 6.5)
+                else:
+                    f.addRoundedRect(QRectF(x, 40, 13, 22), 6.5, 6.5)
+                paths.append(f)
+            _draw_paths(p, paths, outline, fill)
+            th = QPainterPath()
+            th.addRoundedRect(QRectF(28, 62, 34, 14), 7, 7)
+            p.setPen(QPen(outline, 2))
+            p.setBrush(fill)
+            p.drawPath(th)
+
+        elif gid in ("swipe_left", "swipe_right", "swipe_up", "swipe_down", "wave", "circle", "push", "pull"):
+            p.setPen(QPen(fill, 8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            if gid == "swipe_left":
+                p.drawLine(80, 50, 20, 50)
+                p.drawLine(38, 30, 20, 50)
+                p.drawLine(38, 70, 20, 50)
+            elif gid == "swipe_right":
+                p.drawLine(20, 50, 80, 50)
+                p.drawLine(62, 30, 80, 50)
+                p.drawLine(62, 70, 80, 50)
+            elif gid == "swipe_up":
+                p.drawLine(50, 80, 50, 20)
+                p.drawLine(30, 38, 50, 20)
+                p.drawLine(70, 38, 50, 20)
+            elif gid == "swipe_down":
+                p.drawLine(50, 20, 50, 80)
+                p.drawLine(30, 62, 50, 80)
+                p.drawLine(70, 62, 50, 80)
+            elif gid == "wave":
+                wave_p = QPainterPath()
+                wave_p.moveTo(15, 55)
+                wave_p.cubicTo(28, 25, 42, 25, 50, 50)
+                wave_p.cubicTo(58, 75, 72, 75, 85, 45)
+                p.drawPath(wave_p)
+            elif gid == "circle":
+                p.drawArc(QRectF(20, 20, 60, 60), 30 * 16, 290 * 16)
+                p.drawLine(72, 30, 80, 44)
+                p.drawLine(72, 30, 58, 34)
+            elif gid == "push":
+                p.drawEllipse(QRectF(26, 26, 48, 48))
+                p.drawEllipse(QRectF(42, 42, 16, 16))
+            elif gid == "pull":
+                p.drawEllipse(QRectF(18, 18, 64, 64))
+                p.drawLine(50, 34, 50, 66)
+                p.drawLine(34, 50, 66, 50)
+
+        else:
+            n_up = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 4, "fist": 0}.get(gid, 0)
+            paths = []
+            palm = QPainterPath()
+            palm.addRoundedRect(QRectF(20, 46, 58, 46), 20, 20)
+            paths.append(palm)
+            tops = [12, 4, 10, 22]
+            for i, x in enumerate([22, 37, 52, 67]):
+                f = QPainterPath()
+                if i < n_up:
+                    f.addRoundedRect(QRectF(x, tops[i], 13, 60 - tops[i]), 6.5, 6.5)
+                else:                                   # folded finger = knuckle bump
+                    f.addRoundedRect(QRectF(x, 40, 13, 22), 6.5, 6.5)
+                paths.append(f)
+            if gid == "five":                            # thumb out
+                t = QPainterPath()
+                t.addRoundedRect(QRectF(-7, -30, 14, 42), 7, 7)
+                tr = QTransform()
+                tr.translate(22, 78)
+                tr.rotate(-38)
+                paths.append(tr.map(t))
+
+            _draw_paths(p, paths, outline, fill)
+            if gid != "five":                            # tucked thumb
+                th = QPainterPath()
+                th.addRoundedRect(QRectF(24, 62, 32, 14), 7, 7)
+                p.setPen(QPen(outline, 2))
+                p.setBrush(fill)
+                p.drawPath(th)
+    finally:
+        p.end()
     return pm
 
 
