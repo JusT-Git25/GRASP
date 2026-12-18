@@ -1,13 +1,57 @@
-"""Map recognized gestures to operating-system input actions (no GUI dependency)."""
+"""Map recognized gestures to operating-system input actions (no GUI dependency).
+
+Supported platforms: Windows, macOS, Linux (X11 fully; Wayland partially).
+
+Setup per platform
+------------------
+All:      pip install pyautogui pillow
+Windows:  nothing else needed.
+macOS:    grant Accessibility + Screen Recording permission to your terminal/IDE
+          (System Settings > Privacy & Security).
+Linux:    use an X11 session ("Ubuntu on Xorg"), then:
+              sudo apt install python3-tk python3-dev scrot
+          Volume uses wpctl, pactl or amixer (whichever is installed).
+
+Run `python action_dispatcher.py` to print a diagnostic report for your machine.
+"""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+
+
+def _is_wayland() -> bool:
+    if not IS_LINUX:
+        return False
+    return (
+        os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        or bool(os.environ.get("WAYLAND_DISPLAY"))
+    ) and not os.environ.get("DISPLAY_FORCE_X11")
+
+
+def _enable_windows_dpi_awareness() -> None:
+    """Avoid wrong cursor positions on scaled (high-DPI) Windows displays."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 class ActionDispatcher:
@@ -31,18 +75,39 @@ class ActionDispatcher:
         "none": "No action",
     }
 
+    DEFAULT_VOLUME_STEP = 5  # percent per gesture
+
     def __init__(self, params: dict, cursor_margin: float = 0.12, cursor_smoothing: float = 0.35):
         self.update(params)
         self._pyautogui = None
         self.cursor_margin = max(0.0, min(0.4, float(cursor_margin)))
         self.cursor_smoothing = max(0.05, min(1.0, float(cursor_smoothing)))
         self._smooth_cursor: Optional[tuple[float, float]] = None
+        self._warned_wayland = False
+        _enable_windows_dpi_awareness()
+        self._warn_if_wayland()
 
+    # ------------------------------------------------------------------
+    # Setup / config
+    # ------------------------------------------------------------------
     def reset_cursor(self) -> None:
         self._smooth_cursor = None
 
     def update(self, params: dict) -> None:
         self.params = params
+
+    def _general(self, key: str, default):
+        return (self.params or {}).get("general", {}).get(key, default)
+
+    def _warn_if_wayland(self) -> None:
+        if self._warned_wayland or not _is_wayland():
+            return
+        self._warned_wayland = True
+        print(
+            "Warning: Wayland session detected. pyautogui needs X11 to move the mouse, "
+            "send keys and take screenshots. Log in with 'Ubuntu on Xorg' (or your "
+            "distro's X11 session) for reliable behavior."
+        )
 
     def mapping_for(self, gesture: str) -> Optional[dict]:
         item = next(
@@ -78,6 +143,11 @@ class ActionDispatcher:
             except ImportError as exc:
                 raise RuntimeError(
                     "Install pyautogui to control the mouse and keyboard."
+                ) from exc
+            except Exception as exc:  # e.g. no DISPLAY on Linux, missing Xlib/tkinter
+                raise RuntimeError(
+                    f"pyautogui could not start ({exc}). On Linux make sure you are in an "
+                    "X11 session and have python3-tk installed."
                 ) from exc
 
             self._pyautogui = pyautogui
@@ -181,9 +251,160 @@ class ActionDispatcher:
         action = item.get("action", "none") if item else "none"
         return self.execute_action(action)
 
+    # ------------------------------------------------------------------
+    # Platform helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _shortcut_modifier() -> str:
+        """Modifier for copy/paste: Cmd on macOS, Ctrl elsewhere."""
+        return "command" if IS_MAC else "ctrl"
+
+    def _zoom_modifier(self) -> str:
+        """Modifier held while scrolling to zoom. Override with general.zoom_modifier."""
+        return str(self._general("zoom_modifier", "ctrl"))
+
+    @staticmethod
+    def _run(cmd: list[str]) -> bool:
+        try:
+            result = subprocess.run(cmd, check=False, capture_output=True)
+        except Exception:
+            return False
+        return result.returncode == 0
+
+    def _volume_step(self) -> int:
+        try:
+            return max(1, min(50, int(self._general("volume_step", self.DEFAULT_VOLUME_STEP))))
+        except (TypeError, ValueError):
+            return self.DEFAULT_VOLUME_STEP
+
+    def _change_volume(self, delta: int) -> bool:
+        """Change system volume by `delta` percent. Returns True if something succeeded."""
+        amount = abs(delta)
+        up = delta > 0
+
+        if IS_LINUX:
+            sign = "+" if up else "-"
+            candidates: list[list[str]] = []
+            if shutil.which("wpctl"):  # PipeWire (default on recent Ubuntu/Fedora)
+                candidates.append(
+                    [
+                        "wpctl",
+                        "set-volume",
+                        "-l",
+                        "1.0",
+                        "@DEFAULT_AUDIO_SINK@",
+                        f"{amount}%{sign}",
+                    ]
+                )
+            if shutil.which("pactl"):  # PulseAudio / pipewire-pulse
+                candidates.append(
+                    ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{amount}%"]
+                )
+            if shutil.which("amixer"):  # ALSA
+                candidates.append(["amixer", "-D", "pulse", "sset", "Master", f"{amount}%{sign}"])
+                candidates.append(["amixer", "sset", "Master", f"{amount}%{sign}"])
+
+            for cmd in candidates:
+                if self._run(cmd):
+                    return True
+            print("Volume control failed: no working wpctl, pactl or amixer found.")
+            return False
+
+        if IS_MAC:
+            script = (
+                "set v to (output volume of (get volume settings)) + "
+                f"{delta}\n"
+                "if v > 100 then set v to 100\n"
+                "if v < 0 then set v to 0\n"
+                "set volume output volume v"
+            )
+            return self._run(["osascript", "-e", script])
+
+        if IS_WINDOWS:
+            pg = self._input()
+            key = "volumeup" if up else "volumedown"
+            for _ in range(max(1, amount // 2)):  # each press is about 2%
+                pg.press(key)
+            return True
+
+        return False
+
+    def _native_screenshot_commands(self, target: Path) -> list[list[str]]:
+        path = str(target)
+        if IS_MAC:
+            return [["screencapture", "-x", path]]
+        if IS_LINUX:
+            commands = [
+                ["scrot", path],
+                ["gnome-screenshot", "-f", path],
+                ["import", "-window", "root", path],  # ImageMagick
+                ["spectacle", "-b", "-n", "-o", path],  # KDE
+            ]
+            if _is_wayland():
+                commands.insert(0, ["grim", path])  # wlroots-based Wayland compositors
+            else:
+                commands.append(["grim", path])
+            return commands
+        return []
+
+    def _take_screenshot(self) -> bool:
+        folder = Path(self._general("screenshot_dir", "screenshots"))
+
+        if not folder.is_absolute():
+            folder = Path(__file__).resolve().parent.parent / folder
+
+        folder.mkdir(parents=True, exist_ok=True)
+
+        filename = datetime.now().strftime("screenshot_%Y%m%d_%H%M%S_%f.png")
+        target = folder / filename
+        errors: list[str] = []
+
+        # 1) pyautogui (uses Pillow / scrot / screencapture internally)
+        try:
+            self._input().screenshot().save(str(target))
+            print(f"Screenshot saved: {target}")
+            return True
+        except Exception as exc:
+            errors.append(f"pyautogui: {exc}")
+
+        # 2) Pillow ImageGrab directly
+        try:
+            from PIL import ImageGrab
+
+            ImageGrab.grab().save(str(target))
+            print(f"Screenshot saved: {target}")
+            return True
+        except Exception as exc:
+            errors.append(f"ImageGrab: {exc}")
+
+        # 3) Native command-line tools
+        for cmd in self._native_screenshot_commands(target):
+            if shutil.which(cmd[0]) and self._run(cmd) and target.exists():
+                print(f"Screenshot saved: {target}")
+                return True
+
+        print("Screenshot failed. " + " | ".join(errors))
+        if IS_LINUX:
+            print("Hint: install scrot (sudo apt install scrot) and use an X11 session.")
+        elif IS_MAC:
+            print("Hint: grant Screen Recording permission to your terminal/IDE.")
+        return False
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
     def execute_action(self, action: str) -> bool:
         if action in ("none", "move_mouse"):
             return False
+
+        if action == "volume_up":
+            return self._change_volume(self._volume_step())
+
+        if action == "volume_down":
+            return self._change_volume(-self._volume_step())
+
+        if action == "take_screenshot":
+            return self._take_screenshot()
 
         pg = self._input()
 
@@ -202,25 +423,6 @@ class ActionDispatcher:
         elif action == "scroll_down":
             pg.scroll(-3)
 
-        elif action == "take_screenshot":
-            folder = Path(
-                self.params.get("general", {}).get(
-                    "screenshot_dir",
-                    "screenshots",
-                )
-            )
-
-            if not folder.is_absolute():
-                folder = Path(__file__).resolve().parent.parent / folder
-
-            folder.mkdir(parents=True, exist_ok=True)
-
-            filename = datetime.now().strftime(
-                "screenshot_%Y%m%d_%H%M%S_%f.png"
-            )
-
-            pg.screenshot().save(str(folder / filename))
-
         elif action == "press_enter":
             pg.press("enter")
 
@@ -231,18 +433,10 @@ class ActionDispatcher:
             pg.press("space")
 
         elif action == "copy":
-            mod = "command" if sys.platform == "darwin" else "ctrl"
-            pg.hotkey(mod, "c")
+            pg.hotkey(self._shortcut_modifier(), "c")
 
         elif action == "paste":
-            mod = "command" if sys.platform == "darwin" else "ctrl"
-            pg.hotkey(mod, "v")
-
-        elif action == "volume_up":
-            pg.press("volumeup")
-
-        elif action == "volume_down":
-            pg.press("volumedown")
+            pg.hotkey(self._shortcut_modifier(), "v")
 
         else:
             return False
@@ -301,10 +495,35 @@ class ActionDispatcher:
         if ticks == 0:
             return False
         pg = self._input()
-        mod = "command" if sys.platform == "darwin" else "ctrl"
+        mod = self._zoom_modifier()
+        # Windows scroll units are 120 per notch; Linux (X11 button 4/5) and macOS use 1.
+        scale = 120 if IS_WINDOWS else 1
         pg.keyDown(mod)
         try:
-            pg.scroll(int(ticks) * 120)
+            pg.scroll(int(ticks) * scale)
         finally:
             pg.keyUp(mod)
         return True
+
+    # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+    def diagnose(self) -> None:
+        print(f"Platform:        {sys.platform}")
+        if IS_LINUX:
+            print(f"Session type:    {os.environ.get('XDG_SESSION_TYPE', 'unknown')}")
+            print(f"DISPLAY:         {os.environ.get('DISPLAY', '(not set)')}")
+            for tool in ("wpctl", "pactl", "amixer", "scrot", "gnome-screenshot", "grim"):
+                print(f"{tool:<16} {'found' if shutil.which(tool) else 'missing'}")
+        elif IS_MAC:
+            for tool in ("osascript", "screencapture"):
+                print(f"{tool:<16} {'found' if shutil.which(tool) else 'missing'}")
+        try:
+            pg = self._input()
+            print(f"pyautogui:       OK, screen size {pg.size()}")
+        except Exception as exc:
+            print(f"pyautogui:       FAILED ({exc})")
+
+
+if __name__ == "__main__":
+    ActionDispatcher({}).diagnose()
