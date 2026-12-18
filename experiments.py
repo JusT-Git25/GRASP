@@ -60,6 +60,8 @@ class HandPipeline:
 
     def step(self, frame: np.ndarray):
         """Process one BGR frame and return (annotated_frame, debug_masks, gesture_state)."""
+        if frame is None or frame.size == 0:
+            raise ValueError("Input frame must be a non-empty BGR image.")
         blurred = cv2.GaussianBlur(frame, (5, 5), 0)
         if self.acc is None:
             self.acc = np.zeros(frame.shape[:2], np.float32)
@@ -100,17 +102,19 @@ class HandPipeline:
                 self.detector.freeze(False)
 
         out = frame.copy()
-        if self.last is not None:
-            contour, tips, center, radius = self.last
+        if contour is not None:
             self.counts.append(len(tips))
             state = self.classifier.update(contour, tips, center, frame.shape)
-            cv2.drawContours(out, [contour], -1, (0, 255, 0), 2)
-            cv2.circle(out, center, int(radius), (255, 255, 0), 1)
-            for x, y in tips:
-                cv2.circle(out, (int(x), int(y)), 6, (0, 0, 255), -1)
         else:
             self.counts.append(0)
             state = self.classifier.update(None, None, None, frame.shape)
+
+        if self.last is not None:
+            draw_contour, draw_tips, draw_center, draw_radius = self.last
+            cv2.drawContours(out, [draw_contour], -1, (0, 255, 0), 2)
+            cv2.circle(out, draw_center, int(draw_radius), (255, 255, 0), 1)
+            for x, y in draw_tips:
+                cv2.circle(out, (int(x), int(y)), 6, (0, 0, 255), -1)
 
         median_fingers = int(np.median(self.counts)) if self.counts else 0
         label = f"fingers: {median_fingers} | {state.gesture}"

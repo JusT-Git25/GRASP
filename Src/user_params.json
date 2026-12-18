@@ -47,7 +47,7 @@
     }
   ],
   "camera": {
-    "index": "0",
+    "index": 0,
     "auto_white_balance": false,
     "auto_exposure": false,
     "show_fps": true,

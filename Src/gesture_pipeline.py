@@ -89,7 +89,8 @@ class GesturePipeline:
             else:
                 self._last_gesture = gesture
                 self._stable_count = 1 if gesture else 0
-                self._last_dispatched = None
+                if gesture is None:
+                    self._last_dispatched = None
 
             result.gesture = gesture
             required = max(
@@ -98,14 +99,19 @@ class GesturePipeline:
             )
 
             if gesture and self._stable_count >= required:
+                if self._last_dispatched is not None and self._last_dispatched != gesture:
+                    self._last_dispatched = None
                 result.action_text = self.dispatcher.describe(gesture)
                 mapping = self.dispatcher.mapping_for(gesture) or {}
+                action = mapping.get("action")
 
-                if mapping.get("action") == "move_mouse":
+                if action == "move_mouse":
                     self.dispatcher.move_cursor(
                         hand,
                         (frame.shape[1], frame.shape[0]),
                     )
+                elif action in ("scroll_up", "scroll_down"):
+                    self.dispatcher.dispatch(gesture)
                 elif self._last_dispatched != gesture:
                     self.dispatcher.dispatch(gesture)
                     self._last_dispatched = gesture

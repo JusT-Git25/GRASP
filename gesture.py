@@ -24,10 +24,12 @@ class GestureClassifier:
     }
 
     def __init__(self, stable_frames: int = 3, swipe_window: int = 6,
-                 swipe_thresh: float = 0.18, swipe_cooldown: int = 12):
+                 swipe_thresh: float = 0.18, swipe_cooldown: int = 12,
+                 swipe_gestures: tuple[str, ...] | None = ("OPEN_PALM", "PEACE")):
         self.stable_frames = max(1, stable_frames)
         self.swipe_thresh = swipe_thresh
         self.swipe_cooldown = swipe_cooldown
+        self.swipe_gestures = swipe_gestures
 
         self._candidate = "NONE"
         self._candidate_streak = 0
@@ -104,5 +106,11 @@ class GestureClassifier:
         else:
             pointer = norm_center
 
-        swipe = self._detect_swipe(norm_center)
+        if self.swipe_gestures is None or stable in self.swipe_gestures:
+            swipe = self._detect_swipe(norm_center)
+        else:
+            self._centers.clear()
+            if self._cooldown > 0:
+                self._cooldown -= 1
+            swipe = None
         return GestureState(raw, stable, finger_count, pointer, swipe)

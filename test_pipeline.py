@@ -7,6 +7,11 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 
 from Src.skinDetect import SkinDetector
+from Src.params import load_parameters
+from Src.hand_gate import ClassicHandDetector
+from Src.gesture_classifier import GestureClassifier as SrcGestureClassifier
+from Src.gesture_pipeline import GesturePipeline
+from Src.hand_landmark import HandLandmarks
 from bgsub import FrozenBackground
 from hand_utils import (
     fill_enclosed,
@@ -59,6 +64,10 @@ class TestSkinDetector(unittest.TestCase):
         expected_cr = int(round(0.2 * raw_new["cr_max"] + 0.8 * p1["cr_max"]))
         self.assertEqual(p2["cr_max"], expected_cr)
 
+    def test_invalid_rebuild_interval_raises(self):
+        with self.assertRaises(ValueError):
+            SkinDetector(rebuild_interval=0)
+
 
 class TestFrozenBackground(unittest.TestCase):
     def test_median_k_removes_isolated_specks(self):
@@ -85,6 +94,13 @@ class TestFrozenBackground(unittest.TestCase):
         self.assertLess(bg._bg[40, 40].mean(), 1.0)
         # Outside protected circle, background should adapt toward 200
         self.assertGreater(bg._bg[5, 5].mean(), 50.0)
+
+    def test_resolution_change_resets_background(self):
+        bg = FrozenBackground()
+        bg.apply(np.zeros((80, 80, 3), dtype=np.uint8))
+        motion, protected = bg.apply(np.zeros((120, 160, 3), dtype=np.uint8))
+        self.assertEqual(motion.shape, (120, 160))
+        self.assertEqual(protected.shape, (120, 160))
 
 
 class TestHandUtils(unittest.TestCase):
@@ -137,13 +153,20 @@ class TestGestureClassifier(unittest.TestCase):
         s3 = clf.update(cnt, tips_2, (15, 15), (100, 100, 3))
         self.assertEqual(s3.gesture, "PEACE")
 
-    def test_swipe_detection(self):
+    def test_swipe_detection_requires_activation_gesture(self):
         clf = GestureClassifier(stable_frames=1, swipe_window=4, swipe_thresh=0.2, swipe_cooldown=5)
         cnt = np.array([[[10, 10]], [[20, 10]], [[20, 20]], [[10, 20]]])
-        tips = np.empty((0, 2))
+        # FIST (0 tips) should not trigger swipe
+        fist_tips = np.empty((0, 2))
+        for x in (20, 35, 50, 65):
+            state = clf.update(cnt, fist_tips, (x, 50), (100, 100, 3))
+            self.assertIsNone(state.swipe)
+
+        # PEACE (2 tips) should trigger swipe
+        peace_tips = np.array([[10, 5], [20, 5]])
         swipes = []
         for x in (20, 35, 50, 65):
-            state = clf.update(cnt, tips, (x, 50), (100, 100, 3))
+            state = clf.update(cnt, peace_tips, (x, 50), (100, 100, 3))
             if state.swipe:
                 swipes.append(state.swipe)
         self.assertEqual(swipes, ["RIGHT"])
@@ -158,6 +181,81 @@ class TestOfflinePipeline(unittest.TestCase):
         self.assertEqual(out.shape, img.shape)
         self.assertIn("hand_mask", masks)
         self.assertIsNotNone(state.gesture)
+
+    def test_empty_frame_raises_value_error(self):
+        pipe = HandPipeline(use_bgsub=False)
+        with self.assertRaises(ValueError):
+            pipe.step(np.empty((0, 0, 3), dtype=np.uint8))
+
+
+class TestSrcPipeline(unittest.TestCase):
+    def test_camera_index_is_int(self):
+        params = load_parameters()
+        self.assertIsInstance(params["camera"]["index"], int)
+
+    def test_classic_hand_detector_observe_runs(self):
+        params = load_parameters()
+        detector = ClassicHandDetector(params)
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        obs = detector.observe(frame)
+        self.assertEqual(obs.mask.shape, (120, 160))
+
+    def test_rotation_invariant_landmark_classifier(self):
+        # Build an upright "two" hand (index + middle extended, thumb/ring/pinky curled)
+        pts = np.zeros((21, 3), dtype=np.float32)
+        pts[0] = [0.5, 0.8, 0.0]   # wrist
+        pts[17] = [0.6, 0.6, 0.0]  # pinky MCP
+        pts[3] = [0.45, 0.72, 0.0]
+        pts[4] = [0.47, 0.74, 0.0]  # thumb curled
+        for pip, tip in ((6, 8), (10, 12)):  # index & middle extended
+            pts[pip] = [0.5, 0.5, 0.0]
+            pts[tip] = [0.5, 0.2, 0.0]
+        for pip, tip in ((14, 16), (18, 20)):  # ring & pinky curled
+            pts[pip] = [0.55, 0.55, 0.0]
+            pts[tip] = [0.55, 0.65, 0.0]
+
+        clf = SrcGestureClassifier()
+        self.assertEqual(clf.classify(HandLandmarks(pts, pts)), "two")
+
+        # Rotate 90 degrees around (0.5, 0.5)
+        rot90 = pts.copy()
+        rot90[:, 0] = 0.5 - (pts[:, 1] - 0.5)
+        rot90[:, 1] = 0.5 + (pts[:, 0] - 0.5)
+        self.assertEqual(clf.classify(HandLandmarks(rot90, rot90)), "two")
+
+        # Rotate 180 degrees (upside-down)
+        rot180 = pts.copy()
+        rot180[:, 0] = 1.0 - pts[:, 0]
+        rot180[:, 1] = 1.0 - pts[:, 1]
+        self.assertEqual(clf.classify(HandLandmarks(rot180, rot180)), "two")
+
+    def test_one_frame_glitch_does_not_double_dispatch(self):
+        params = load_parameters()
+        params["model"]["gate_enabled"] = False
+        params["model"]["gesture_stable_frames"] = 2
+
+        pipe = GesturePipeline(params)
+        dispatched = []
+        pipe.dispatcher.dispatch = lambda g: dispatched.append(g) or True
+
+        class StubTracker:
+            def __init__(self):
+                self.seq = ["two", "two", "three", "two", "two"]
+                self.i = 0
+
+            def process(self, frame):
+                self.i += 1
+                return self.seq[self.i - 1]
+
+            def close(self):
+                pass
+
+        pipe.tracker = StubTracker()
+        pipe.classifier.classify = lambda g: g
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        for _ in range(5):
+            pipe.process(frame)
+        self.assertEqual(dispatched, ["two"])
 
 
 if __name__ == "__main__":

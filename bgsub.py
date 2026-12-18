@@ -24,7 +24,7 @@ class FrozenBackground:
     def apply(self, frame, hand_mask=None):
    
         cur = frame.astype(np.float32)
-        if self._bg is None:
+        if self._bg is None or self._bg.shape[:2] != cur.shape[:2]:
             self._bg = cur.copy()
 
         # 1. foreground = where the frame differs from the clean background

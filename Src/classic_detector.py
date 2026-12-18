@@ -2,7 +2,14 @@ import cv2
 import numpy as np
 from .skinDetect import SkinDetector
 from .params import load_parameters
-from hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
+
+try:
+    from hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
+except ImportError:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
 
 params = load_parameters()
 camera, tracking = params["camera"], params["tracking"]
@@ -16,6 +23,11 @@ JOIN_K = tracking["join_k"]
 K_SEED = elliptical_kernel(SEED_DILATE)
 K_SKIN = elliptical_kernel(SKIN_CLOSE)
 K_JOIN = elliptical_kernel(JOIN_K)
+
+
+def clean_hand_contour(mask):
+    """Fill enclosed holes, close small gaps, and smooth edges (used by HandGate)."""
+    return clean_hand_mask(mask, join_kernel=K_JOIN, blur_k=3)
 
 
 def smooth_contour(cnt, sigma):

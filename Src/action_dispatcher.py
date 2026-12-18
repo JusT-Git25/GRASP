@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -62,6 +63,7 @@ class ActionDispatcher:
                 ) from exc
 
             self._pyautogui = pyautogui
+            self._pyautogui.PAUSE = 0
 
         return self._pyautogui
 
@@ -119,10 +121,12 @@ class ActionDispatcher:
             pg.press("space")
 
         elif action == "copy":
-            pg.hotkey("ctrl", "c")
+            mod = "command" if sys.platform == "darwin" else "ctrl"
+            pg.hotkey(mod, "c")
 
         elif action == "paste":
-            pg.hotkey("ctrl", "v")
+            mod = "command" if sys.platform == "darwin" else "ctrl"
+            pg.hotkey(mod, "v")
 
         else:
             return False

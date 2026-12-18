@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from typing import Optional
+import numpy as np
 
 from .hand_landmark import HandLandmarks
 
 
 class GestureClassifier:
-    """Small stateless finger-extension classifier."""
+    """Rotation-invariant finger-extension classifier."""
 
     def classify(self, hand: Optional[HandLandmarks]) -> Optional[str]:
         if hand is None:
@@ -16,16 +17,20 @@ class GestureClassifier:
         if points.shape[0] < 21:
             return None
 
+        pts = points[:, :2]
+        wrist = pts[0]
         extended = 0
-        # Four fingers: tip must be above its PIP joint in image coordinates.
+
+        # Four fingers: extended if tip is farther from wrist than its PIP joint.
         for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18)):
-            if points[tip, 1] < points[pip, 1]:
+            if np.linalg.norm(pts[tip] - wrist) > np.linalg.norm(pts[pip] - wrist) * 1.08:
                 extended += 1
 
-        # Thumb extension is mostly horizontal. The mirrored camera means handedness
-        # can vary, so compare the tip-to-IP distance with IP-to-MCP distance.
-        thumb_tip, thumb_ip, thumb_mcp = points[4], points[3], points[2]
-        if abs(float(thumb_tip[0] - thumb_ip[0])) > abs(float(thumb_ip[0] - thumb_mcp[0])):
+        # Thumb: compare tip vs IP distance to pinky MCP (17) and wrist (0) for rotation invariance.
+        pinky_mcp = pts[17]
+        thumb_tip, thumb_ip = pts[4], pts[3]
+        if (np.linalg.norm(thumb_tip - pinky_mcp) > np.linalg.norm(thumb_ip - pinky_mcp) * 1.08
+                and np.linalg.norm(thumb_tip - wrist) > np.linalg.norm(thumb_ip - wrist)):
             extended += 1
 
         return {0: "fist", 1: "one", 2: "two", 3: "three",

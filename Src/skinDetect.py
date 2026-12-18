@@ -14,6 +14,9 @@ class SkinDetector:
                  cov_min=None, cov_max=None, step=None, frac_lo=None, frac_hi=None):
         p = load_parameters()["skin"]
         self.rebuild_interval = p["rebuild_interval"] if rebuild_interval is None else rebuild_interval
+        if int(self.rebuild_interval) < 1:
+            raise ValueError("rebuild_interval must be >= 1")
+        self.rebuild_interval = int(self.rebuild_interval)
         self.pct_lo = p["pct_lo"] if pct_lo is None else pct_lo
         self.pct_hi = p["pct_hi"] if pct_hi is None else pct_hi
         self.coverage = p["coverage"] if coverage is None else coverage
