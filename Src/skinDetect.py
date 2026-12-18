@@ -1,6 +1,7 @@
 # skin_detector.py
 import cv2
 import numpy as np
+from .params import load_parameters
 # a performance improvement can be using lut and precomputed values
 class SkinDetector:
 
@@ -9,17 +10,20 @@ class SkinDetector:
     CR_MIN = 133          # fixed lower bound for Cr
     CB_MAX = 128          # fixed upper bound for Cb
 
-    def __init__(self, rebuild_interval=60, pct_lo=4, pct_hi=94, coverage=0.12,
-                 cov_min=0.05, cov_max=0.4, step=0.15, frac_lo=0.02, frac_hi=0.35):
-        self.rebuild_interval = rebuild_interval
-        self.pct_lo = pct_lo
-        self.pct_hi = pct_hi
-        self.coverage = coverage
+    def __init__(self, rebuild_interval=None, pct_lo=None, pct_hi=None, coverage=None,
+                 cov_min=None, cov_max=None, step=None, frac_lo=None, frac_hi=None):
+        p = load_parameters()["skin"]
+        self.rebuild_interval = p["rebuild_interval"] if rebuild_interval is None else rebuild_interval
+        self.pct_lo = p["pct_lo"] if pct_lo is None else pct_lo
+        self.pct_hi = p["pct_hi"] if pct_hi is None else pct_hi
+        self.coverage = p["coverage"] if coverage is None else coverage
         self.params = None
-        self.cov_min, self.cov_max = cov_min, cov_max    # coverage is clamped to this range
-        self.step = step                                 # relative coverage change per rebuild
-        self._frozen = False                             # set True while a hand is tracked
-        self.frac_lo, self.frac_hi = frac_lo, frac_hi
+        self.cov_min = p["cov_min"] if cov_min is None else cov_min
+        self.cov_max = p["cov_max"] if cov_max is None else cov_max
+        self.step = p["step"] if step is None else step
+        self._frozen = False                              # set True while a hand is tracked
+        self.frac_lo = p["frac_lo"] if frac_lo is None else frac_lo
+        self.frac_hi = p["frac_hi"] if frac_hi is None else frac_hi
         self.frac = None
         self._frame = 0
         self._kernel = np.ones((5, 5), np.uint8)

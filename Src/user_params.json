@@ -1,0 +1,89 @@
+{
+  "general": {
+    "show_confirmation": true,
+    "hide_camera": false,
+    "lock_windows": false,
+    "show_gesture_map": true,
+    "screenshot_dir": "screenshots"
+  },
+  "windows": {
+    "hud_pos": [
+      94,
+      56
+    ],
+    "camera_pos": [
+      1255,
+      56
+    ],
+    "map_pos": [
+      94,
+      136
+    ]
+  },
+  "system_actions": [
+    {
+      "gesture": "one",
+      "action": "move_mouse"
+    },
+    {
+      "gesture": "two",
+      "action": "left_click"
+    },
+    {
+      "gesture": "three",
+      "action": "right_click"
+    },
+    {
+      "gesture": "four",
+      "action": "scroll_up"
+    },
+    {
+      "gesture": "five",
+      "action": "take_screenshot"
+    },
+    {
+      "gesture": "fist",
+      "action": "none"
+    }
+  ],
+  "camera": {
+    "index": "0",
+    "auto_white_balance": false,
+    "auto_exposure": false,
+    "show_fps": true,
+    "show_landmarks": true,
+    "show_hand_box": true
+  },
+  "tracking": {
+    "blur_kernel": 5,
+    "motion_history": 500,
+    "motion_var_threshold": 5,
+    "seed_dilate": 3,
+    "skin_close": 1,
+    "join_k": 5,
+    "outline_sigma": 3,
+    "min_area": 600
+  },
+  "model": {
+    "enabled": true,
+    "model_path": "models/hand_landmarker.task",
+    "num_hands": 1,
+    "min_detection_confidence": 0.8,
+    "min_hand_presence_confidence": 0.8,
+    "min_tracking_confidence": 0.8,
+    "gate_enabled": true,
+    "gate_active_seconds": 3.0,
+    "gesture_stable_frames": 3
+  },
+  "skin": {
+    "rebuild_interval": 100,
+    "coverage": 0.07,
+    "cov_min": 0.05,
+    "cov_max": 0.4,
+    "step": 0.15,
+    "frac_lo": 0.2,
+    "frac_hi": 0.7,
+    "pct_lo": 4,
+    "pct_hi": 94
+  }
+}

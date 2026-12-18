@@ -2,7 +2,7 @@ import argparse
 from collections import deque
 import cv2
 import numpy as np
-from skinDetect import SkinDetector
+from Src.skinDetect import SkinDetector
 from bgsub import FrozenBackground
 from gesture import GestureClassifier
 from hand_utils import (

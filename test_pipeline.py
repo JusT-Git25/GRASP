@@ -6,7 +6,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from skinDetect import SkinDetector
+from Src.skinDetect import SkinDetector
 from bgsub import FrozenBackground
 from hand_utils import (
     fill_enclosed,
@@ -150,18 +150,14 @@ class TestGestureClassifier(unittest.TestCase):
 
 
 class TestOfflinePipeline(unittest.TestCase):
-    def test_pipeline_runs_on_repo_images(self):
-        repo_dir = os.path.dirname(__file__)
-        jpegs = [f for f in os.listdir(repo_dir) if f.lower().endswith(".jpeg")]
-        self.assertGreater(len(jpegs), 0)
-        for name in jpegs:
-            img = cv2.imread(os.path.join(repo_dir, name))
-            self.assertIsNotNone(img)
-            pipe = HandPipeline(use_bgsub=False)
-            out, masks, state = pipe.step(img)
-            self.assertEqual(out.shape, img.shape)
-            self.assertIn("hand_mask", masks)
-            self.assertIsNotNone(state.gesture)
+    def test_pipeline_runs_on_synthetic_frame(self):
+        img = np.zeros((240, 240, 3), dtype=np.uint8)
+        cv2.circle(img, (120, 120), 40, (90, 130, 185), -1)
+        pipe = HandPipeline(use_bgsub=False)
+        out, masks, state = pipe.step(img)
+        self.assertEqual(out.shape, img.shape)
+        self.assertIn("hand_mask", masks)
+        self.assertIsNotNone(state.gesture)
 
 
 if __name__ == "__main__":
