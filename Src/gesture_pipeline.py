@@ -17,6 +17,7 @@ from .hand_landmark import MediaPipeHandTracker
 from .interactions.interaction_manager import InteractionManager
 from .interactions.pinch import PinchDetector
 from .interactions.zoom import TwoHandZoomController, ZoomState
+from .mode_detector import VideoModeDetector
 
 
 @dataclass
@@ -30,6 +31,7 @@ class PipelineResult:
     pending_gesture: Optional[str] = None
     confirm_progress: float = 0.0
     confirm_remaining: float = 0.0
+    active_mode: str = "system_actions"
 
 
 class GesturePipeline:
@@ -52,6 +54,8 @@ class GesturePipeline:
         self.pinch = PinchDetector(g_cfg)
         self.zoom = TwoHandZoomController(g_cfg)
         self.interactions = InteractionManager(self.dispatcher, g_cfg)
+        self.mode_detector = VideoModeDetector(poll_interval=1.0)
+        self._active_mode = self.params.get("general", {}).get("active_mode", "system_actions")
         self._last_gesture = None
         self._stable_count = 0
         self._gesture_since = 0.0
@@ -81,6 +85,8 @@ class GesturePipeline:
         self.zoom.configure(g_cfg)
         self.zoom.reset()
         self.interactions.configure(g_cfg)
+        self.mode_detector.reset()
+        self._active_mode = self.params.get("general", {}).get("active_mode", "system_actions")
         if self.tracker:
             self.tracker.close()
             self.tracker = None
@@ -118,6 +124,19 @@ class GesturePipeline:
             )
 
         now = time.monotonic() if now is None else now
+        general = self.params.get("general", {})
+        base_mode = general.get("active_mode", "system_actions")
+        if base_mode not in ("system_actions", "video_player", "applications"):
+            base_mode = "system_actions"
+        if general.get("auto_video_mode", True) and self.mode_detector.is_video_active(now=now):
+            active_mode = "video_player"
+        else:
+            active_mode = base_mode
+        if active_mode != self._active_mode:
+            self._active_mode = active_mode
+            self._reset_stability()
+            self.dispatcher.reset_cursor()
+
         try:
             if self.params["model"]["gate_enabled"]:
                 interval = 0.15 if self._was_gate_active else 0.08
@@ -138,6 +157,7 @@ class GesturePipeline:
             result = PipelineResult(
                 observation=observation,
                 gate_active=active,
+                active_mode=active_mode,
             )
             if not self.params["model"].get("enabled", True) or not active:
                 self._reset_stability()
@@ -243,34 +263,38 @@ class GesturePipeline:
             if self._stable_count >= required:
                 if self._last_dispatched is not None and self._last_dispatched != gesture:
                     self._last_dispatched = None
-                result.action_text = self.dispatcher.describe(gesture)
-                mapping = self.dispatcher.mapping_for(gesture) or {}
+                result.action_text = self.dispatcher.describe_mode(gesture, active_mode)
+                mapping = self.dispatcher.mapping_for_mode(gesture, active_mode) or {}
                 action = mapping.get("action")
 
-                if action == "move_mouse":
+                if active_mode == "system_actions" and action == "move_mouse":
                     self.dispatcher.move_cursor(
                         hand,
                         (frame.shape[1], frame.shape[0]),
                     )
                 else:
                     self.dispatcher.reset_cursor()
-                    if action in ("scroll_up", "scroll_down", "volume_up", "volume_down"):
+                    is_repeat = (
+                        (active_mode == "system_actions" and action in ("scroll_up", "scroll_down", "volume_up", "volume_down"))
+                        or (active_mode == "video_player" and mapping.get("key") in ("↑", "↓", "up", "down"))
+                    )
+                    if is_repeat:
                         elapsed = now - self._gesture_since
                         if elapsed < hold_seconds:
                             result.pending_gesture = gesture
                             result.confirm_progress = min(1.0, elapsed / max(hold_seconds, 1e-6))
                             result.confirm_remaining = max(0.0, hold_seconds - elapsed)
                         elif (now - self._last_scroll_time) >= scroll_interval:
-                            if self.dispatcher.dispatch(gesture):
+                            if self.dispatcher.dispatch_mode(gesture, active_mode):
                                 self._last_scroll_time = now
-                    elif action and action != "none" and self._last_dispatched != gesture:
+                    elif mapping and action != "none" and self._last_dispatched != gesture:
                         elapsed = now - self._gesture_since
                         if elapsed < hold_seconds:
                             result.pending_gesture = gesture
                             result.confirm_progress = min(1.0, elapsed / max(hold_seconds, 1e-6))
                             result.confirm_remaining = max(0.0, hold_seconds - elapsed)
                         else:
-                            if self.dispatcher.dispatch(gesture):
+                            if self.dispatcher.dispatch_mode(gesture, active_mode):
                                 self._last_dispatched = gesture
 
         except Exception as exc:

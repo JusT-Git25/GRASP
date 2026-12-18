@@ -138,15 +138,18 @@ class GestureMapWindow(OverlayWindow):
         root.addWidget(self.legend, 0, Qt.AlignLeft)
 
     def set_legend(self, mode, params):
-        """Display the current gesture-to-system-function mapping."""
-        self.mode = "system_actions"
+        """Display the current gesture mapping for system_actions, video_player, or applications."""
+        if mode not in ("system_actions", "video_player", "applications"):
+            mode = "system_actions"
+        self.mode = mode
 
         while self._lv.count():
             w = self._lv.takeAt(0).widget()
             if w:
                 w.deleteLater()
 
-        for item in params.get("system_actions", []):
+        items = params.get(mode, [])
+        for item in items:
             row = QFrame()
             row.setObjectName("legendRow")
             h = QHBoxLayout(row)
@@ -155,20 +158,24 @@ class GestureMapWindow(OverlayWindow):
 
             gesture = QLabel()
             gesture.setPixmap(gesture_pixmap(item["gesture"], 28))
-            gesture.setToolTip(GESTURE_NAMES[item["gesture"]])
+            gesture.setToolTip(GESTURE_NAMES.get(item["gesture"], item["gesture"]))
             h.addWidget(gesture)
 
-            action = QLabel(
-                ActionDispatcher.ACTIONS.get(
+            if mode == "video_player":
+                text = f"{item.get('key', '')}  {item.get('action', '')}".strip()
+            elif mode == "applications":
+                text = item.get("name", "App")
+            else:
+                text = ActionDispatcher.ACTIONS.get(
                     item.get("action", "none"),
                     "No action",
                 )
-            )
+            action = QLabel(text)
             action.setObjectName("legendKey")
             h.addWidget(action)
             self._lv.addWidget(row)
 
-        self.legend.setVisible(bool(params.get("system_actions")))
+        self.legend.setVisible(bool(items))
         self.adjustSize()
         self.refresh_drag()
 

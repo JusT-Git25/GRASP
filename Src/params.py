@@ -30,9 +30,29 @@ DEFAULTS = {
         "hide_camera": False,
         "lock_windows": False,
         "show_gesture_map": True,
+        "auto_video_mode": True,
+        "active_mode": "system_actions",
         "screenshot_dir": "screenshots",
     },
     "windows": {"hud_pos": None, "camera_pos": None, "map_pos": None},
+    # Applications mode (from katkoot branch): gesture -> open program
+    "applications": [
+        {"gesture": "five",  "name": "Chrome",         "path": ""},
+        {"gesture": "two",   "name": "Telegram",       "path": ""},
+        {"gesture": "one",   "name": "Discord",        "path": ""},
+        {"gesture": "fist",  "name": "Microsoft Edge", "path": ""},
+        {"gesture": "three", "name": "Steam",          "path": ""},
+        {"gesture": "four",  "name": "Firefox",        "path": ""},
+    ],
+    # Video player mode (from katkoot branch): gesture -> key shortcut
+    "video_player": [
+        {"gesture": "five",  "key": "Space", "action": "Play / Pause"},
+        {"gesture": "one",   "key": "→",     "action": "Seek forward 10s"},
+        {"gesture": "two",   "key": "←",     "action": "Seek back 10s"},
+        {"gesture": "three", "key": "↑",     "action": "Volume up"},
+        {"gesture": "four",  "key": "↓",     "action": "Volume down"},
+        {"gesture": "fist",  "key": "F",     "action": "Fullscreen"},
+    ],
     "system_actions": [
         {"gesture": "one", "action": "move_mouse"},
         {"gesture": "two", "action": "left_click"},
@@ -118,6 +138,16 @@ def load_parameters(path=PARAMS_FILE):
         item for item in merged.get("system_actions", [])
         if isinstance(item, dict) and item.get("gesture") in GESTURES
     ]
+    merged["applications"] = [
+        item for item in merged.get("applications", [])
+        if isinstance(item, dict) and item.get("gesture") in GESTURES
+    ]
+    merged["video_player"] = [
+        item for item in merged.get("video_player", [])
+        if isinstance(item, dict) and item.get("gesture") in GESTURES
+    ]
+    if merged["general"].get("active_mode") not in ("system_actions", "video_player", "applications"):
+        merged["general"]["active_mode"] = "system_actions"
     try:
         merged["camera"]["index"] = int(merged["camera"]["index"])
     except (TypeError, ValueError):

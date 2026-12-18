@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -82,6 +84,97 @@ class ActionDispatcher:
             self._pyautogui.PAUSE = 0
 
         return self._pyautogui
+
+    KEY_MAP = {
+        "space": "space",
+        "→": "right",
+        "right": "right",
+        "←": "left",
+        "left": "left",
+        "↑": "up",
+        "up": "up",
+        "↓": "down",
+        "down": "down",
+        "enter": "enter",
+        "esc": "esc",
+        "escape": "esc",
+    }
+
+    def _normalize_key(self, key: str) -> str:
+        raw = (key or "").strip()
+        return self.KEY_MAP.get(raw.lower(), raw.lower())
+
+    def mapping_for_mode(self, gesture: str, mode: str = "system_actions") -> Optional[dict]:
+        if mode == "video_player":
+            return next(
+                (item for item in self.params.get("video_player", [])
+                 if item.get("gesture") == gesture),
+                None,
+            )
+        if mode == "applications":
+            return next(
+                (item for item in self.params.get("applications", [])
+                 if item.get("gesture") == gesture),
+                None,
+            )
+        return self.mapping_for(gesture)
+
+    def describe_mode(self, gesture: str, mode: str = "system_actions") -> str:
+        if mode == "video_player":
+            item = self.mapping_for_mode(gesture, mode)
+            if not item:
+                return "No video shortcut"
+            return f"{item.get('action', 'Key')} ({item.get('key', '')})"
+        if mode == "applications":
+            item = self.mapping_for_mode(gesture, mode)
+            if not item:
+                return "No app shortcut"
+            return f"Open {item.get('name', 'app')}"
+        return self.describe(gesture)
+
+    def dispatch_mode(self, gesture: str, mode: str = "system_actions") -> bool:
+        if mode == "video_player":
+            item = self.mapping_for_mode(gesture, mode)
+            if not item:
+                return False
+            key = self._normalize_key(item.get("key", ""))
+            if not key:
+                return False
+            self._input().press(key)
+            return True
+        if mode == "applications":
+            item = self.mapping_for_mode(gesture, mode)
+            if not item:
+                return False
+            return self.launch_app(item.get("name", ""), item.get("path", ""))
+        return self.dispatch(gesture)
+
+    def launch_app(self, name: str, path: str = "") -> bool:
+        target = (path or "").strip()
+        app_name = (name or "").strip()
+        if target:
+            p = Path(target).expanduser()
+            if sys.platform == "darwin" and p.suffix == ".app":
+                subprocess.Popen(["open", str(p)])
+                return True
+            if p.exists():
+                subprocess.Popen([str(p)])
+                return True
+            found = shutil.which(target)
+            if found:
+                subprocess.Popen([found])
+                return True
+            return False
+        if not app_name:
+            return False
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-a", app_name])
+            return True
+        found = shutil.which(app_name.lower())
+        if found:
+            subprocess.Popen([found])
+            return True
+        return False
 
     def dispatch(self, gesture: str) -> bool:
         item = self.mapping_for(gesture)

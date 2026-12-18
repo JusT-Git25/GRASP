@@ -369,6 +369,7 @@ class GestureGui(QObject):
                     "pending_gesture": result.pending_gesture,
                     "action_text": result.action_text,
                     "confirm_remaining": result.confirm_remaining,
+                    "active_mode": result.active_mode,
                 })
         finally:
             if b["pipeline"] is not None:
@@ -419,6 +420,10 @@ class GestureGui(QObject):
             self.set_detection(*data["detection"])
         else:
             self.set_detection()
+
+        active_mode = data.get("active_mode", "system_actions")
+        if active_mode != self.gmap.mode:
+            self.gmap.set_legend(active_mode, self.params)
 
         self.set_fps(data["fps"])
         if data["status"]:

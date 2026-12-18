@@ -1,0 +1,110 @@
+"""Detect when a video player or streaming app is active in the foreground."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from typing import Callable, Tuple
+
+VIDEO_KEYWORDS = (
+    "vlc",
+    "mpv",
+    "youtube",
+    "netflix",
+    "twitch",
+    "disney+",
+    "prime video",
+    "quicktime",
+    "iina",
+    "potplayer",
+    "media player",
+    "kmplayer",
+    "plex",
+    "crunchyroll",
+    "hbo max",
+)
+
+
+def is_video_player_title(title: str, app_name: str = "") -> bool:
+    """Return True if the active window title or app name matches a known video player."""
+    combined = f"{app_name} {title}".strip().lower()
+    if not combined:
+        return False
+    return any(kw in combined for kw in VIDEO_KEYWORDS)
+
+
+def get_active_window_info() -> Tuple[str, str]:
+    """Best-effort (app_name, window_title) lookup for the foreground window."""
+    try:
+        if sys.platform == "darwin":
+            script = (
+                'tell application "System Events"\n'
+                '  set frontApp to first application process whose frontmost is true\n'
+                '  set appName to name of frontApp\n'
+                '  set winTitle to ""\n'
+                '  try\n'
+                '    set winTitle to name of front window of frontApp\n'
+                '  end try\n'
+                '  return appName & "|||" & winTitle\n'
+                'end tell'
+            )
+            out = subprocess.check_output(
+                ["osascript", "-e", script],
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+                text=True,
+            ).strip()
+            if "|||" in out:
+                app_name, title = out.split("|||", 1)
+                return app_name.strip(), title.strip()
+            return out, ""
+
+        if sys.platform == "win32":
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return "", ""
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return "", ""
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            return "", buf.value.strip()
+
+        # Linux / X11 fallback
+        out = subprocess.check_output(
+            ["xdotool", "getactivewindow", "getwindowname"],
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+            text=True,
+        ).strip()
+        return "", out
+    except Exception:
+        return "", ""
+
+
+class VideoModeDetector:
+    """Throttled foreground-window check for automatic video player mode switching."""
+
+    def __init__(
+        self,
+        poll_interval: float = 1.0,
+        window_fn: Callable[[], Tuple[str, str]] | None = None,
+    ):
+        self.poll_interval = max(0.1, float(poll_interval))
+        self._window_fn = window_fn or get_active_window_info
+        self._last_poll = -1e9
+        self._last_active = False
+
+    def is_video_active(self, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        if (now - self._last_poll) >= self.poll_interval:
+            self._last_poll = now
+            app_name, title = self._window_fn()
+            self._last_active = is_video_player_title(title, app_name)
+        return self._last_active
+
+    def reset(self) -> None:
+        self._last_poll = -1e9
+        self._last_active = False
