@@ -5,7 +5,7 @@ import numpy as np
 from Src.skinDetect import SkinDetector
 from bgsub import FrozenBackground
 from gesture import GestureClassifier
-from hand_utils import (
+from Src.hand_utils import (
     elliptical_kernel,
     grow_from_seed,
     clean_hand_mask,

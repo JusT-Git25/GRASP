@@ -1,6 +1,7 @@
 """Orchestrates classic detection, gating, landmark inference and action dispatch."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -33,7 +34,10 @@ class GesturePipeline:
         self.dispatcher = ActionDispatcher(params)
         self._last_gesture = None
         self._stable_count = 0
+        self._gesture_since = 0.0
+        self._absent_frames = 0
         self._last_dispatched = None
+        self._last_scroll_time = 0.0
 
     def reconfigure(self, params: dict) -> None:
         self.params = params
@@ -44,9 +48,8 @@ class GesturePipeline:
         if self.tracker:
             self.tracker.close()
             self.tracker = None
-        self._last_gesture = None
-        self._stable_count = 0
-        self._last_dispatched = None
+        self._reset_stability()
+        self.dispatcher.reset_cursor()
 
     def _ensure_tracker(self):
         if self.tracker is None:
@@ -62,20 +65,22 @@ class GesturePipeline:
             )
             self.tracker.prepare()
 
-    def process(self, frame) -> PipelineResult:
+    def process(self, frame, now: Optional[float] = None) -> PipelineResult:
+        now = time.monotonic() if now is None else now
         if self.params["model"]["gate_enabled"]:
             observation = self.detector.observe(frame)
-            active = self.gate.update(observation.present)
+            active = self.gate.update(observation.present, now=now)
         else:
             observation = None
             active = True
 
         result = PipelineResult(
-        observation=observation,
-        gate_active=active
-    )
+            observation=observation,
+            gate_active=active,
+        )
         if not self.params["model"].get("enabled", True) or not active:
             self._reset_stability()
+            self.dispatcher.reset_cursor()
             return result
 
         try:
@@ -84,21 +89,32 @@ class GesturePipeline:
             result.hand = hand
             gesture = self.classifier.classify(hand)
 
-            if gesture == self._last_gesture and gesture is not None:
+            model_cfg = self.params["model"]
+            required = max(1, int(model_cfg.get("gesture_stable_frames", 3)))
+            absent_reset = max(required, int(model_cfg.get("absent_reset_frames", 5)))
+            hold_seconds = max(0.0, float(model_cfg.get("action_hold_seconds", 0.4)))
+            scroll_interval = max(0.0, float(model_cfg.get("scroll_interval", 0.15)))
+
+            if gesture is None:
+                self._absent_frames += 1
+                self._last_gesture = None
+                self._stable_count = 0
+                if self._absent_frames >= absent_reset:
+                    self._last_dispatched = None
+                    self.dispatcher.reset_cursor()
+                return result
+
+            self._absent_frames = 0
+            if gesture == self._last_gesture:
                 self._stable_count += 1
             else:
                 self._last_gesture = gesture
-                self._stable_count = 1 if gesture else 0
-                if gesture is None:
-                    self._last_dispatched = None
+                self._stable_count = 1
+                self._gesture_since = now
 
             result.gesture = gesture
-            required = max(
-                1,
-                int(self.params["model"].get("gesture_stable_frames", 3)),
-            )
 
-            if gesture and self._stable_count >= required:
+            if self._stable_count >= required:
                 if self._last_dispatched is not None and self._last_dispatched != gesture:
                     self._last_dispatched = None
                 result.action_text = self.dispatcher.describe(gesture)
@@ -110,11 +126,15 @@ class GesturePipeline:
                         hand,
                         (frame.shape[1], frame.shape[0]),
                     )
-                elif action in ("scroll_up", "scroll_down"):
-                    self.dispatcher.dispatch(gesture)
-                elif self._last_dispatched != gesture:
-                    self.dispatcher.dispatch(gesture)
-                    self._last_dispatched = gesture
+                else:
+                    self.dispatcher.reset_cursor()
+                    if action in ("scroll_up", "scroll_down"):
+                        if (now - self._gesture_since) >= hold_seconds and (now - self._last_scroll_time) >= scroll_interval:
+                            self.dispatcher.dispatch(gesture)
+                            self._last_scroll_time = now
+                    elif self._last_dispatched != gesture and (now - self._gesture_since) >= hold_seconds:
+                        self.dispatcher.dispatch(gesture)
+                        self._last_dispatched = gesture
 
         except Exception as exc:
             result.error = str(exc)
@@ -124,6 +144,8 @@ class GesturePipeline:
     def _reset_stability(self):
         self._last_gesture = None
         self._stable_count = 0
+        self._gesture_since = 0.0
+        self._absent_frames = 0
         self._last_dispatched = None
 
     def close(self):

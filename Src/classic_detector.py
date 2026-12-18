@@ -2,14 +2,7 @@ import cv2
 import numpy as np
 from .skinDetect import SkinDetector
 from .params import load_parameters
-
-try:
-    from hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
-except ImportError:
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
+from .hand_utils import elliptical_kernel, clean_hand_mask, find_convexity_defects
 
 params = load_parameters()
 camera, tracking = params["camera"], params["tracking"]

@@ -25,9 +25,15 @@ class ActionDispatcher:
         "none": "No action",
     }
 
-    def __init__(self, params: dict):
+    def __init__(self, params: dict, cursor_margin: float = 0.12, cursor_smoothing: float = 0.35):
         self.update(params)
         self._pyautogui = None
+        self.cursor_margin = max(0.0, min(0.4, float(cursor_margin)))
+        self.cursor_smoothing = max(0.05, min(1.0, float(cursor_smoothing)))
+        self._smooth_cursor: Optional[tuple[float, float]] = None
+
+    def reset_cursor(self) -> None:
+        self._smooth_cursor = None
 
     def update(self, params: dict) -> None:
         self.params = params
@@ -138,16 +144,30 @@ class ActionDispatcher:
             return False
 
         pg = self._input()
-
         width, height = pg.size()
+        if width < 3 or height < 3:
+            return False
 
-        x = max(0.0, min(1.0, float(hand.points[8][0])))
-        y = max(0.0, min(1.0, float(hand.points[8][1])))
+        raw_x = float(hand.points[8][0])
+        raw_y = float(hand.points[8][1])
 
-        pg.moveTo(
-            int(x * width),
-            int(y * height),
-            duration=0,
-        )
+        # Map active camera area [margin, 1 - margin] -> [0, 1] so edges are reachable.
+        m = self.cursor_margin
+        span = max(1e-4, 1.0 - 2.0 * m)
+        norm_x = max(0.0, min(1.0, (raw_x - m) / span))
+        norm_y = max(0.0, min(1.0, (raw_y - m) / span))
 
+        if self._smooth_cursor is None:
+            sx, sy = norm_x, norm_y
+        else:
+            a = self.cursor_smoothing
+            sx = a * norm_x + (1.0 - a) * self._smooth_cursor[0]
+            sy = a * norm_y + (1.0 - a) * self._smooth_cursor[1]
+        self._smooth_cursor = (sx, sy)
+
+        # Keep a 1px margin from screen edges to avoid triggering pyautogui's (0, 0) failsafe.
+        px = max(1, min(width - 2, int(round(sx * (width - 1)))))
+        py = max(1, min(height - 2, int(round(sy * (height - 1)))))
+
+        pg.moveTo(px, py, duration=0)
         return True
