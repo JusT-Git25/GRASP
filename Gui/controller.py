@@ -179,6 +179,7 @@ class GestureGui(QObject):
             "to_img": bgr_to_qimage,
             "to_gray": gray_to_qimage,
             "last_toast": None,
+            "last_cam_retry": 0.0,
         }
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._backend_frame)
@@ -191,12 +192,20 @@ class GestureGui(QObject):
             return
         c = self.params["camera"]
         cam = (c["index"], c["auto_white_balance"], c["auto_exposure"])
-        if cam == b["cam"]:
+        if cam == b["cam"] and b["cap"] is not None and b["cap"].isOpened():
             return
         if b["cap"]:
             b["cap"].release()
+        cap = b["cv2"].VideoCapture(c["index"])
+        if not cap or not cap.isOpened():
+            if cap:
+                cap.release()
+            b["cap"] = None
+            b["cam"] = None
+            b["last_cam_retry"] = time.monotonic()
+            return
         b["cam"] = cam
-        b["cap"] = b["cv2"].VideoCapture(c["index"])
+        b["cap"] = cap
         b["cap"].set(
             b["cv2"].CAP_PROP_AUTO_WB,
             1 if c["auto_white_balance"] else 0,
@@ -233,11 +242,16 @@ class GestureGui(QObject):
 
     def _backend_frame(self):
         b = self._backend
-        if not b or not b["cap"] or not b["cap"].isOpened():
-            self.set_test_status(
-                "Camera unavailable — check the camera index and connection."
-            )
+        if not b:
             return
+        if not b["cap"] or not b["cap"].isOpened():
+            if time.monotonic() - b["last_cam_retry"] >= 2.0:
+                self._open_camera()
+            if not b["cap"] or not b["cap"].isOpened():
+                self.set_test_status(
+                    "Camera unavailable — check the camera index and connection."
+                )
+                return
         if b["pipeline"] is None:
             return
 

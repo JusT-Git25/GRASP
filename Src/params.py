@@ -91,6 +91,8 @@ def load_parameters(path=PARAMS_FILE):
             user = json.load(f)
     except (OSError, ValueError):
         return copy.deepcopy(DEFAULTS)
+    if not isinstance(user, dict):
+        return copy.deepcopy(DEFAULTS)
     merged = _merge(DEFAULTS, user)
     merged["system_actions"] = [
         item for item in merged.get("system_actions", [])
@@ -100,6 +102,17 @@ def load_parameters(path=PARAMS_FILE):
         merged["camera"]["index"] = int(merged["camera"]["index"])
     except (TypeError, ValueError):
         merged["camera"]["index"] = DEFAULTS["camera"]["index"]
+
+    tr = merged["tracking"]
+    for key in ("blur_kernel", "seed_dilate", "skin_close", "join_k", "motion_history", "motion_var_threshold"):
+        try:
+            tr[key] = max(1, int(tr[key]))
+        except (TypeError, ValueError):
+            tr[key] = DEFAULTS["tracking"][key]
+    try:
+        tr["min_area"] = max(0.0, float(tr["min_area"]))
+    except (TypeError, ValueError):
+        tr["min_area"] = DEFAULTS["tracking"]["min_area"]
     return merged
 
 

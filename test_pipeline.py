@@ -216,6 +216,33 @@ class TestSrcPipeline(unittest.TestCase):
         params = load_parameters()
         self.assertIsInstance(params["camera"]["index"], int)
 
+    def test_load_parameters_non_dict_json_returns_defaults(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            tf.write("[]")
+            path = tf.name
+        try:
+            params = load_parameters(path)
+            self.assertIsInstance(params, dict)
+            self.assertIn("camera", params)
+            self.assertEqual(params["camera"]["index"], 0)
+        finally:
+            os.remove(path)
+
+    def test_load_parameters_clamps_invalid_tracking_values(self):
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            json.dump({"tracking": {"blur_kernel": 0, "seed_dilate": -3, "min_area": -10}}, tf)
+            path = tf.name
+        try:
+            params = load_parameters(path)
+            self.assertGreaterEqual(params["tracking"]["blur_kernel"], 1)
+            self.assertGreaterEqual(params["tracking"]["seed_dilate"], 1)
+            self.assertGreaterEqual(params["tracking"]["min_area"], 0.0)
+        finally:
+            os.remove(path)
+
     def test_classic_hand_detector_observe_detects_moving_and_still_hand(self):
         params = load_parameters()
         detector = ClassicHandDetector(params)
