@@ -5,6 +5,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+import numpy as np
+
 from .action_dispatcher import ActionDispatcher
 from .gesture_classifier import GestureClassifier
 from .hand_gate import ClassicHandDetector, HandGate, HandObservation
@@ -19,6 +21,9 @@ class PipelineResult:
     gesture: Optional[str] = None
     action_text: str = ""
     error: str = ""
+    pending_gesture: Optional[str] = None
+    confirm_progress: float = 0.0
+    confirm_remaining: float = 0.0
 
 
 class GesturePipeline:
@@ -66,24 +71,34 @@ class GesturePipeline:
             self.tracker.prepare()
 
     def process(self, frame, now: Optional[float] = None) -> PipelineResult:
-        now = time.monotonic() if now is None else now
-        if self.params["model"]["gate_enabled"]:
-            observation = self.detector.observe(frame)
-            active = self.gate.update(observation.present, now=now)
-        else:
-            observation = None
-            active = True
-
-        result = PipelineResult(
-            observation=observation,
-            gate_active=active,
-        )
-        if not self.params["model"].get("enabled", True) or not active:
+        if (frame is None or not isinstance(frame, np.ndarray)
+                or frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0):
             self._reset_stability()
             self.dispatcher.reset_cursor()
-            return result
+            return PipelineResult(
+                observation=None,
+                gate_active=False,
+                error="Invalid input frame: expected non-empty HxWx3 BGR ndarray.",
+            )
 
+        now = time.monotonic() if now is None else now
         try:
+            if self.params["model"]["gate_enabled"]:
+                observation = self.detector.observe(frame)
+                active = self.gate.update(observation.present, now=now)
+            else:
+                observation = None
+                active = True
+
+            result = PipelineResult(
+                observation=observation,
+                gate_active=active,
+            )
+            if not self.params["model"].get("enabled", True) or not active:
+                self._reset_stability()
+                self.dispatcher.reset_cursor()
+                return result
+
             self._ensure_tracker()
             hand = self.tracker.process(frame)
             result.hand = hand
@@ -129,15 +144,26 @@ class GesturePipeline:
                 else:
                     self.dispatcher.reset_cursor()
                     if action in ("scroll_up", "scroll_down"):
-                        if (now - self._gesture_since) >= hold_seconds and (now - self._last_scroll_time) >= scroll_interval:
-                            self.dispatcher.dispatch(gesture)
-                            self._last_scroll_time = now
-                    elif self._last_dispatched != gesture and (now - self._gesture_since) >= hold_seconds:
-                        self.dispatcher.dispatch(gesture)
-                        self._last_dispatched = gesture
+                        elapsed = now - self._gesture_since
+                        if elapsed < hold_seconds:
+                            result.pending_gesture = gesture
+                            result.confirm_progress = min(1.0, elapsed / max(hold_seconds, 1e-6))
+                            result.confirm_remaining = max(0.0, hold_seconds - elapsed)
+                        elif (now - self._last_scroll_time) >= scroll_interval:
+                            if self.dispatcher.dispatch(gesture):
+                                self._last_scroll_time = now
+                    elif action and action != "none" and self._last_dispatched != gesture:
+                        elapsed = now - self._gesture_since
+                        if elapsed < hold_seconds:
+                            result.pending_gesture = gesture
+                            result.confirm_progress = min(1.0, elapsed / max(hold_seconds, 1e-6))
+                            result.confirm_remaining = max(0.0, hold_seconds - elapsed)
+                        else:
+                            if self.dispatcher.dispatch(gesture):
+                                self._last_dispatched = gesture
 
         except Exception as exc:
-            result.error = str(exc)
+            return PipelineResult(observation=None, gate_active=False, error=str(exc))
 
         return result
 

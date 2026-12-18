@@ -84,8 +84,8 @@ def find_fingertips(contour: np.ndarray, mask: np.ndarray,
     return points[peaks], (int(center[0]), int(center[1])), float(radius)
 
 
-def find_convexity_defects(cnt: np.ndarray, cy: int, min_depth: float = 5.0):
-    """Extract (start, end, far) defect tuples above cy with depth >= min_depth."""
+def find_convexity_defects(cnt: np.ndarray, cy: int | None = None, min_depth: float = 5.0):
+    """Extract (start, end, far) defect tuples with depth >= min_depth (rotation-invariant)."""
     if len(cnt) < 4:
         return []
     hull = cv2.convexHull(cnt, returnPoints=False)
@@ -102,7 +102,5 @@ def find_convexity_defects(cnt: np.ndarray, cy: int, min_depth: float = 5.0):
         start = tuple(cnt[s][0])
         end = tuple(cnt[e][0])
         far = tuple(cnt[f][0])
-        if start[1] > cy or end[1] > cy:
-            continue
         results.append((start, end, far))
     return results

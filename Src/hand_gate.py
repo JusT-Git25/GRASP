@@ -14,6 +14,7 @@ import numpy as np
 
 from .hand_utils import clean_hand_mask, elliptical_kernel
 from .skinDetect import SkinDetector
+from bgsub import FrozenBackground
 
 Point = Tuple[float, float]
 
@@ -48,7 +49,7 @@ class ClassicHandDetector:
 
     def reconfigure(self, params: dict) -> None:
         tracking = params["tracking"]
-        self._skin = SkinDetector()
+        self._skin = SkinDetector(config=params.get("skin"))
         self._k_seed = elliptical_kernel(int(tracking["seed_dilate"]))
         self._k_skin = elliptical_kernel(int(tracking["skin_close"]))
         self._k_join = elliptical_kernel(int(tracking["join_k"]))
@@ -57,11 +58,13 @@ class ClassicHandDetector:
         self._blur = max(1, int(tracking["blur_kernel"]))
         if self._blur % 2 == 0:
             self._blur += 1
-        self._bg = cv2.createBackgroundSubtractorMOG2(
-            history=int(tracking["motion_history"]),
-            varThreshold=int(tracking["motion_var_threshold"]),
-            detectShadows=False,
+        self._bg = FrozenBackground(
+            alpha=0.01,
+            diff_thresh=max(10, int(tracking["motion_var_threshold"]) * 3),
+            protect_k=31,
+            median_k=5,
         )
+        self._last_mask = None
 
     def observe(self, frame: np.ndarray) -> HandObservation:
         from .classic_detector import smooth_contour
@@ -69,7 +72,10 @@ class ClassicHandDetector:
         h, w = frame.shape[:2]
         blur = cv2.GaussianBlur(frame, (self._blur, self._blur), 0)
         skin, _ = self._skin.process(blur)
-        seed = cv2.dilate(self._bg.apply(blur, learningRate=-1), self._k_seed)
+        motion, protected = self._bg.apply(blur, self._last_mask)
+        seed = cv2.dilate(motion, self._k_seed)
+        if self._last_mask is not None:
+            seed = cv2.bitwise_or(seed, protected)
         skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, self._k_skin)
         combined = cv2.morphologyEx(cv2.bitwise_and(skin, seed), cv2.MORPH_CLOSE, self._k_skin)
         mask = clean_hand_mask(combined, join_kernel=self._k_join, blur_k=3)
@@ -101,13 +107,12 @@ class ClassicHandDetector:
                 if depth / 256.0 < 5:
                     continue
                 start, end, far = contour[start_i][0], contour[end_i][0], contour[far_i][0]
-                if start[1] > cy or end[1] > cy:
-                    continue
                 a = (float(start[0]) / w, float(start[1]) / h)
                 b = (float(end[0]) / w, float(end[1]) / h)
                 f = (float(far[0]) / w, float(far[1]) / h)
                 obs.lines.append((a, b))
                 obs.points.extend(((f, "far"), (a, "tip"), (b, "tip")))
+        self._last_mask = mask if obs.present else None
         return obs
 
 

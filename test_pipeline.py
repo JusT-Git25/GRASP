@@ -68,6 +68,21 @@ class TestSkinDetector(unittest.TestCase):
         with self.assertRaises(ValueError):
             SkinDetector(rebuild_interval=0)
 
+    def test_invalid_skin_config_raises(self):
+        with self.assertRaises(ValueError):
+            SkinDetector(pct_lo=95, pct_hi=10)
+        with self.assertRaises(ValueError):
+            SkinDetector(cov_min=0.5, coverage=0.2, cov_max=0.6)
+
+    def test_small_skin_region_does_not_saturate_bounds(self):
+        # 3% skin-like pixels in frame should not jump cr_max to 183 / cb_min to 128
+        frame = np.full((100, 100, 3), (20, 20, 20), dtype=np.uint8)
+        frame[40:58, 40:57] = (90, 130, 175)  # ~3% skin-like region
+        det = SkinDetector(rebuild_interval=10, coverage=0.07)
+        _, p = det.process(frame)
+        self.assertLess(p["cr_max"], 183)
+        self.assertGreater(p["cb_min"], 77)
+
 
 class TestFrozenBackground(unittest.TestCase):
     def test_median_k_removes_isolated_specks(self):
@@ -138,6 +153,14 @@ class TestHandUtils(unittest.TestCase):
         cnt = largest_contour(mask, min_area=100)
         self.assertEqual(find_convexity_defects(cnt, cy=50), [])
 
+    def test_find_convexity_defects_works_when_upside_down(self):
+        # Upside-down 2-finger mask (fingers pointing down below cy)
+        mask = np.flipud(make_synthetic_hand(2))
+        cnt = largest_contour(mask, min_area=500)
+        self.assertIsNotNone(cnt)
+        defects = find_convexity_defects(cnt, min_depth=5.0)
+        self.assertGreater(len(defects), 0)
+
 
 class TestGestureClassifier(unittest.TestCase):
     def test_debounce_and_static_mapping(self):
@@ -193,12 +216,68 @@ class TestSrcPipeline(unittest.TestCase):
         params = load_parameters()
         self.assertIsInstance(params["camera"]["index"], int)
 
-    def test_classic_hand_detector_observe_runs(self):
+    def test_classic_hand_detector_observe_detects_moving_and_still_hand(self):
         params = load_parameters()
         detector = ClassicHandDetector(params)
-        frame = np.zeros((120, 160, 3), dtype=np.uint8)
-        obs = detector.observe(frame)
-        self.assertEqual(obs.mask.shape, (120, 160))
+        bg = np.full((120, 160, 3), (20, 20, 20), dtype=np.uint8)
+        detector.observe(bg)
+
+        # Introduce a skin-colored blob; should be detected on frame 1 and stay detected while still
+        with_hand = bg.copy()
+        cv2.circle(with_hand, (80, 60), 25, (90, 130, 185), -1)
+        for _ in range(10):
+            obs = detector.observe(with_hand)
+        self.assertTrue(obs.present)
+        self.assertGreaterEqual(obs.found, 1)
+        self.assertGreaterEqual(np.count_nonzero(obs.mask), 600)
+
+    def test_detector_exception_and_invalid_frame_do_not_escape_pipeline(self):
+        params = load_parameters()
+        pipe = GesturePipeline(params)
+
+        res_none = pipe.process(None)
+        self.assertIn("Invalid input frame", res_none.error)
+
+        pipe.detector.observe = lambda f: (_ for _ in ()).throw(RuntimeError("boom"))
+        res_err = pipe.process(np.zeros((100, 100, 3), dtype=np.uint8))
+        self.assertEqual(res_err.error, "boom")
+        self.assertFalse(res_err.gate_active)
+
+    def test_failed_dispatch_does_not_mark_dispatched_and_pending_progress(self):
+        params = load_parameters()
+        params["model"]["gate_enabled"] = False
+        params["model"]["gesture_stable_frames"] = 2
+        params["model"]["action_hold_seconds"] = 0.4
+
+        pipe = GesturePipeline(params)
+        attempts = []
+        pipe.dispatcher.dispatch = lambda g: attempts.append(g) or (len(attempts) > 1)
+
+        class StubTracker:
+            def process(self, frame):
+                return "two"
+
+            def close(self):
+                pass
+
+        pipe.tracker = StubTracker()
+        pipe.classifier.classify = lambda g: g
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+        # At t=0.2s (< 0.4s hold): should report pending_gesture and ~0.5 progress, no dispatch
+        pipe.process(frame, now=0.0)
+        res_pending = pipe.process(frame, now=0.2)
+        self.assertEqual(res_pending.pending_gesture, "two")
+        self.assertAlmostEqual(res_pending.confirm_progress, 0.5, places=2)
+        self.assertEqual(attempts, [])
+
+        # At t=0.5s (>= 0.4s hold): first dispatch returns False -> should retry on next frame
+        pipe.process(frame, now=0.5)
+        self.assertEqual(len(attempts), 1)
+        self.assertIsNone(pipe._last_dispatched)
+        pipe.process(frame, now=0.55)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(pipe._last_dispatched, "two")
 
     def test_rotation_invariant_landmark_classifier(self):
         # Build an upright "two" hand (index + middle extended, thumb/ring/pinky curled)

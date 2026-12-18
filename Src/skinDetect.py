@@ -3,6 +3,23 @@ import cv2
 import numpy as np
 from .params import load_parameters
 # a performance improvement can be using lut and precomputed values
+def validate_skin_config(cfg: dict) -> None:
+    """Validate skin detector configuration parameters and raise ValueError on invalid values."""
+    if int(cfg["rebuild_interval"]) < 1:
+        raise ValueError("skin.rebuild_interval must be >= 1")
+    pct_lo, pct_hi = float(cfg["pct_lo"]), float(cfg["pct_hi"])
+    if not (0 <= pct_lo < pct_hi <= 100):
+        raise ValueError("skin.pct_lo and skin.pct_hi must satisfy 0 <= pct_lo < pct_hi <= 100")
+    cov_min, cov, cov_max = float(cfg["cov_min"]), float(cfg["coverage"]), float(cfg["cov_max"])
+    if not (0.0 < cov_min <= cov <= cov_max <= 1.0):
+        raise ValueError("skin coverage bounds must satisfy 0 < cov_min <= coverage <= cov_max <= 1")
+    if float(cfg["step"]) <= 0.0:
+        raise ValueError("skin.step must be > 0")
+    frac_lo, frac_hi = float(cfg["frac_lo"]), float(cfg["frac_hi"])
+    if not (0.0 <= frac_lo < frac_hi <= 1.0):
+        raise ValueError("skin.frac_lo and skin.frac_hi must satisfy 0 <= frac_lo < frac_hi <= 1")
+
+
 class SkinDetector:
 
     #Dynamic YCbCr skin detector based on Brancati et al.'s trapezoidal model.
@@ -11,22 +28,41 @@ class SkinDetector:
     CB_MAX = 128          # fixed upper bound for Cb
 
     def __init__(self, rebuild_interval=None, pct_lo=None, pct_hi=None, coverage=None,
-                 cov_min=None, cov_max=None, step=None, frac_lo=None, frac_hi=None):
-        p = load_parameters()["skin"]
-        self.rebuild_interval = p["rebuild_interval"] if rebuild_interval is None else rebuild_interval
-        if int(self.rebuild_interval) < 1:
-            raise ValueError("rebuild_interval must be >= 1")
-        self.rebuild_interval = int(self.rebuild_interval)
-        self.pct_lo = p["pct_lo"] if pct_lo is None else pct_lo
-        self.pct_hi = p["pct_hi"] if pct_hi is None else pct_hi
-        self.coverage = p["coverage"] if coverage is None else coverage
+                 cov_min=None, cov_max=None, step=None, frac_lo=None, frac_hi=None,
+                 config: dict | None = None):
+        p = dict(config) if config is not None else load_parameters()["skin"]
+        if rebuild_interval is not None:
+            p["rebuild_interval"] = rebuild_interval
+        if pct_lo is not None:
+            p["pct_lo"] = pct_lo
+        if pct_hi is not None:
+            p["pct_hi"] = pct_hi
+        if coverage is not None:
+            p["coverage"] = coverage
+        if cov_min is not None:
+            p["cov_min"] = cov_min
+        if cov_max is not None:
+            p["cov_max"] = cov_max
+        if step is not None:
+            p["step"] = step
+        if frac_lo is not None:
+            p["frac_lo"] = frac_lo
+        if frac_hi is not None:
+            p["frac_hi"] = frac_hi
+
+        validate_skin_config(p)
+
+        self.rebuild_interval = int(p["rebuild_interval"])
+        self.pct_lo = p["pct_lo"]
+        self.pct_hi = p["pct_hi"]
+        self.coverage = p["coverage"]
         self.params = None
-        self.cov_min = p["cov_min"] if cov_min is None else cov_min
-        self.cov_max = p["cov_max"] if cov_max is None else cov_max
-        self.step = p["step"] if step is None else step
+        self.cov_min = p["cov_min"]
+        self.cov_max = p["cov_max"]
+        self.step = p["step"]
         self._frozen = False                              # set True while a hand is tracked
-        self.frac_lo = p["frac_lo"] if frac_lo is None else frac_lo
-        self.frac_hi = p["frac_hi"] if frac_hi is None else frac_hi
+        self.frac_lo = p["frac_lo"]
+        self.frac_hi = p["frac_hi"]
         self.frac = None
         self._frame = 0
         self._kernel = np.ones((5, 5), np.uint8)
@@ -80,24 +116,24 @@ class SkinDetector:
     # -------- internals --------
     def _build_params(self, ycrcb):
         y, cr, cb = cv2.split(ycrcb)
-        total = y.size
 
-        # Cr_max: highest Cr in [133,183] covering >= coverage of pixels
+        # Cr_max: highest Cr in [133,183] covering >= coverage of candidate skin pixels
         vals = cr[(cr >= 133) & (cr <= 183)]
         if vals.size == 0:
             cr_max = 173
         else:
             h, _ = np.histogram(vals, bins=256, range=(0, 256))
-            idx = np.searchsorted(np.cumsum(h[::-1]), self.coverage * total)
+            idx = np.searchsorted(np.cumsum(h[::-1]), self.coverage * vals.size)
             cr_max = int(np.clip(255 - idx if idx < len(h) else 183, 133, 183))
 
-        # Cb_min: lowest Cb in [77,128] covering >= coverage of pixels
-        vals = cb[(cb >= 77) & (cb <= 128)]
+        # Cb_min: lowest Cb in [77,128) covering >= coverage of candidate skin pixels
+        # (exclude 128 itself so neutral gray backgrounds don't collapse cb_min to 128)
+        vals = cb[(cb >= 77) & (cb < 128)]
         if vals.size == 0:
             cb_min = 77
         else:
             h, _ = np.histogram(vals, bins=256, range=(0, 256))
-            idx = np.searchsorted(np.cumsum(h), self.coverage * total)
+            idx = np.searchsorted(np.cumsum(h), self.coverage * vals.size)
             cb_min = int(np.clip(idx if idx < 256 else 128, 77, 128))
 
         y0, y1 = self._y_percentiles(y, cr, cr_max, self.CR_MIN, 183)

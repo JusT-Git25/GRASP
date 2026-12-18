@@ -163,13 +163,19 @@ class GestureGui(QObject):
         from Gui.widgets import bgr_to_qimage, gray_to_qimage
         from Src.gesture_pipeline import GesturePipeline
 
+        try:
+            pipeline = GesturePipeline(self.params)
+        except Exception as exc:
+            pipeline = None
+            self.set_test_status(f"Pipeline init error: {exc}")
+
         self._backend = {
             "cv2": cv2,
             "cap": None,
             "cam": None,
             "t": time.time(),
             "fps": 0.0,
-            "pipeline": GesturePipeline(self.params),
+            "pipeline": pipeline,
             "to_img": bgr_to_qimage,
             "to_gray": gray_to_qimage,
             "last_toast": None,
@@ -207,13 +213,21 @@ class GestureGui(QObject):
             self._timer.stop()
         if self._backend["cap"]:
             self._backend["cap"].release()
-        self._backend["pipeline"].close()
+        if self._backend["pipeline"] is not None:
+            self._backend["pipeline"].close()
 
     def _apply_backend(self):
         if not self._backend:
             return
         self.save_now()
-        self._backend["pipeline"].reconfigure(self.params)
+        try:
+            if self._backend["pipeline"] is None:
+                from Src.gesture_pipeline import GesturePipeline
+                self._backend["pipeline"] = GesturePipeline(self.params)
+            else:
+                self._backend["pipeline"].reconfigure(self.params)
+        except Exception as exc:
+            self.set_test_status(f"Config error: {exc}")
         self._backend["last_toast"] = None
         self._open_camera()
 
@@ -223,6 +237,8 @@ class GestureGui(QObject):
             self.set_test_status(
                 "Camera unavailable — check the camera index and connection."
             )
+            return
+        if b["pipeline"] is None:
             return
 
         ok, frame = b["cap"].read()
@@ -274,12 +290,23 @@ class GestureGui(QObject):
 
         self.set_test_status(status)
 
-        if result.gesture and result.action_text and b["last_toast"] != result.gesture:
+        if result.pending_gesture and result.action_text:
+            hold_total = max(0.05, float(self.params["model"].get("action_hold_seconds", 0.4)))
+            if b["last_toast"] != result.pending_gesture:
+                self.show_gesture(
+                    result.pending_gesture,
+                    result.action_text,
+                    hold_total,
+                )
+                b["last_toast"] = result.pending_gesture
+            self.update_countdown(result.confirm_remaining)
+        elif result.gesture and result.action_text and b["last_toast"] != result.gesture:
             self.show_gesture(
                 result.gesture,
                 result.action_text,
                 self.params["model"]["gate_active_seconds"],
             )
+            self.update_countdown(0.0)
             b["last_toast"] = result.gesture
         elif not result.gesture:
             b["last_toast"] = None

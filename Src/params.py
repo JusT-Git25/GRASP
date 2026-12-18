@@ -91,7 +91,16 @@ def load_parameters(path=PARAMS_FILE):
             user = json.load(f)
     except (OSError, ValueError):
         return copy.deepcopy(DEFAULTS)
-    return _merge(DEFAULTS, user)
+    merged = _merge(DEFAULTS, user)
+    merged["system_actions"] = [
+        item for item in merged.get("system_actions", [])
+        if isinstance(item, dict) and item.get("gesture") in GESTURES
+    ]
+    try:
+        merged["camera"]["index"] = int(merged["camera"]["index"])
+    except (TypeError, ValueError):
+        merged["camera"]["index"] = DEFAULTS["camera"]["index"]
+    return merged
 
 
 def save_parameters(params, path=PARAMS_FILE):
