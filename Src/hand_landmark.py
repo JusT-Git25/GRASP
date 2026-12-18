@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -64,7 +65,7 @@ class HandTracker(ABC):
 
     @abstractmethod
     def process(
-        self, bgr: np.ndarray
+        self, bgr: np.ndarray, timestamp_ms: Optional[int] = None
     ) -> Optional[HandLandmarks]:
         pass
 
@@ -84,6 +85,7 @@ class MediaPipeHandTracker(HandTracker):
         self.params = dict(params or {})
         self.model_path = model_path or self.params.get("model_path", MODEL_PATH)
         self.landmarker = None
+        self._last_timestamp_ms = 0
 
     def prepare(self) -> None:
         """Initialize MediaPipe HandLandmarker."""
@@ -109,7 +111,7 @@ class MediaPipeHandTracker(HandTracker):
                 base_options=base_options,
 
                 running_mode=(
-                    mp.tasks.vision.RunningMode.IMAGE
+                    mp.tasks.vision.RunningMode.VIDEO
                 ),
 
                 num_hands=int(self.params.get("num_hands", 1)),
@@ -122,6 +124,7 @@ class MediaPipeHandTracker(HandTracker):
                 mp.tasks.vision.HandLandmarker
                 .create_from_options(options)
             )
+            self._last_timestamp_ms = 0
 
         except Exception as e:
 
@@ -130,7 +133,7 @@ class MediaPipeHandTracker(HandTracker):
             ) from e
 
     def process(
-        self, bgr: np.ndarray
+        self, bgr: np.ndarray, timestamp_ms: Optional[int] = None
     ) -> Optional[HandLandmarks]:
         """Process a BGR frame and return hand landmarks."""
 
@@ -139,6 +142,11 @@ class MediaPipeHandTracker(HandTracker):
 
         if bgr is None or bgr.size == 0:
             return None
+
+        ts = int(time.monotonic() * 1000) if timestamp_ms is None else int(timestamp_ms)
+        if ts <= self._last_timestamp_ms:
+            ts = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = ts
 
         # OpenCV uses BGR, MediaPipe expects RGB.
         rgb = cv2.cvtColor(
@@ -154,7 +162,7 @@ class MediaPipeHandTracker(HandTracker):
 
         try:
 
-            result = self.landmarker.detect(mp_image)
+            result = self.landmarker.detect_for_video(mp_image, ts)
 
         except Exception as e:
 
@@ -216,11 +224,9 @@ class MediaPipeHandTracker(HandTracker):
         )
 
     def reset(self) -> None:
-        """
-        IMAGE mode does not maintain temporal tracking state.
-        Nothing needs to be reset.
-        """
-        pass
+        """Reset temporal tracking state by closing the VIDEO-mode landmarker."""
+        self.close()
+        self._last_timestamp_ms = 0
 
     def close(self) -> None:
         """Release MediaPipe resources."""

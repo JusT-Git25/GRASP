@@ -66,11 +66,21 @@ class ClassicHandDetector:
         )
         self._last_mask = None
 
-    def observe(self, frame: np.ndarray) -> HandObservation:
+    def observe(self, frame: np.ndarray, compute_visuals: bool = True) -> HandObservation:
         from .classic_detector import smooth_contour
 
-        h, w = frame.shape[:2]
-        blur = cv2.GaussianBlur(frame, (self._blur, self._blur), 0)
+        orig_h, orig_w = frame.shape[:2]
+        if orig_w > 320:
+            scale = 320.0 / orig_w
+            w, h = 320, max(1, int(round(orig_h * scale)))
+            work = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+            area_scale = (w * h) / float(orig_w * orig_h)
+        else:
+            w, h = orig_w, orig_h
+            work = frame
+            area_scale = 1.0
+
+        blur = cv2.GaussianBlur(work, (self._blur, self._blur), 0)
         skin, _ = self._skin.process(blur)
         motion, protected = self._bg.apply(blur, self._last_mask)
         seed = cv2.dilate(motion, self._k_seed)
@@ -81,13 +91,16 @@ class ClassicHandDetector:
         mask = clean_hand_mask(combined, join_kernel=self._k_join, blur_k=3)
         obs = HandObservation(skin=skin, seed=seed, mask=mask, min_area=self._min_area)
 
+        min_area_scaled = self._min_area * area_scale
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for contour in contours:
             area = cv2.contourArea(contour)
-            obs.biggest = max(obs.biggest, area)
-            if area < self._min_area:
+            obs.biggest = max(obs.biggest, area / area_scale)
+            if area < min_area_scaled:
                 continue
             obs.found += 1
+            if not compute_visuals:
+                continue
             contour = smooth_contour(contour, self._outline_sigma)
             obs.contours.append([(float(p[0][0]) / w, float(p[0][1]) / h) for p in contour])
             moments = cv2.moments(contour)

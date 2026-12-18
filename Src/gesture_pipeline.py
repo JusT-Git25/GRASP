@@ -43,6 +43,9 @@ class GesturePipeline:
         self._absent_frames = 0
         self._last_dispatched = None
         self._last_scroll_time = 0.0
+        self._last_gate_check = 0.0
+        self._last_observation: Optional[HandObservation] = None
+        self._was_gate_active = False
 
     def reconfigure(self, params: dict) -> None:
         self.params = params
@@ -55,6 +58,9 @@ class GesturePipeline:
             self.tracker = None
         self._reset_stability()
         self.dispatcher.reset_cursor()
+        self._last_gate_check = 0.0
+        self._last_observation = None
+        self._was_gate_active = False
 
     def _ensure_tracker(self):
         if self.tracker is None:
@@ -70,7 +76,9 @@ class GesturePipeline:
             )
             self.tracker.prepare()
 
-    def process(self, frame, now: Optional[float] = None) -> PipelineResult:
+    def process(
+        self, frame, now: Optional[float] = None, need_visuals: bool = False
+    ) -> PipelineResult:
         if (frame is None or not isinstance(frame, np.ndarray)
                 or frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0):
             self._reset_stability()
@@ -84,11 +92,20 @@ class GesturePipeline:
         now = time.monotonic() if now is None else now
         try:
             if self.params["model"]["gate_enabled"]:
-                observation = self.detector.observe(frame)
-                active = self.gate.update(observation.present, now=now)
+                interval = 0.15 if self._was_gate_active else 0.08
+                if need_visuals or self._last_observation is None or (now - self._last_gate_check) >= interval:
+                    observation = self.detector.observe(frame, compute_visuals=need_visuals)
+                    self._last_gate_check = now
+                    self._last_observation = observation
+                    active = self.gate.update(observation.present, now=now)
+                else:
+                    observation = self._last_observation
+                    active = self.gate.update(False, now=now)
+                self._was_gate_active = active
             else:
                 observation = None
                 active = True
+                self._was_gate_active = True
 
             result = PipelineResult(
                 observation=observation,
@@ -100,7 +117,7 @@ class GesturePipeline:
                 return result
 
             self._ensure_tracker()
-            hand = self.tracker.process(frame)
+            hand = self.tracker.process(frame, timestamp_ms=int(now * 1000))
             result.hand = hand
             gesture = self.classifier.classify(hand)
 
