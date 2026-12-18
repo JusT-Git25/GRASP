@@ -9,22 +9,28 @@ class SkinDetector:
     CR_MIN = 133          # fixed lower bound for Cr
     CB_MAX = 128          # fixed upper bound for Cb
 
-    def __init__(self, rebuild_interval=60,pct_lo=4, pct_hi=94, coverage=0.12,cov_min=0.05,cov_max=0.4,step=0.15,frac_lo=0.2,frac_hi=0.7):
+    def __init__(self, rebuild_interval=60, pct_lo=4, pct_hi=94, coverage=0.12,
+                 cov_min=0.05, cov_max=0.4, step=0.15, frac_lo=0.02, frac_hi=0.35):
         self.rebuild_interval = rebuild_interval
         self.pct_lo = pct_lo
         self.pct_hi = pct_hi
         self.coverage = coverage
         self.params = None
         self.cov_min, self.cov_max = cov_min, cov_max    # coverage is clamped to this range
-        self.step = step                                 # relative coverage change per rebuil
-        self.freeze = False                              # set True while a hand is tracked
-        self.frac_lo, self.frac_hi = frac_lo, frac_hi 
+        self.step = step                                 # relative coverage change per rebuild
+        self._frozen = False                             # set True while a hand is tracked
+        self.frac_lo, self.frac_hi = frac_lo, frac_hi
         self.frac = None
         self._frame = 0
         self._kernel = np.ones((5, 5), np.uint8)
 
-    def freeze(self,state:bool):
-        self.freeze=state
+    def freeze(self, state: bool):
+        """Freeze or unfreeze adaptive coverage updates while a hand is tracked."""
+        self._frozen = bool(state)
+
+    @property
+    def is_frozen(self) -> bool:
+        return self._frozen
 
     def _adapt_coverage(self):
         # Higher coverage -> lower cr_max and higher cb_min -> STRICTER mask.
@@ -40,7 +46,7 @@ class SkinDetector:
         ycrcb = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
 
         if self.params is None or self._frame % self.rebuild_interval == 0:
-            if not self.freeze and self.frac is not None:
+            if not self._frozen and self.frac is not None:
                 self._adapt_coverage()
 
             new = self._build_params(ycrcb)
@@ -48,9 +54,8 @@ class SkinDetector:
                 self.params = new
             else:                                   # blend so thresholds don't jump
                 a = 0.2
-                self.params = {k: int(a * new[k] + (1 - a) * self.params[k])
+                self.params = {k: int(round(a * new[k] + (1 - a) * self.params[k]))
                                for k in new}
-            self.params = self._build_params(ycrcb)
 
         y, cr, cb = cv2.split(ycrcb)
         cr_up, cb_lo = self._thresholds(y, self.params)
@@ -88,15 +93,15 @@ class SkinDetector:
             idx = np.searchsorted(np.cumsum(h), self.coverage * total)
             cb_min = int(np.clip(idx if idx < 256 else 128, 77, 128))
 
-        y0, y1 = self._y_percentiles(y, cr, cr_max)
-        y2, y3 = self._y_percentiles(y, cb, cb_min)
+        y0, y1 = self._y_percentiles(y, cr, cr_max, self.CR_MIN, 183)
+        y2, y3 = self._y_percentiles(y, cb, cb_min, 77, self.CB_MAX)
 
         return {"cr_max": cr_max, "cb_min": cb_min,
                 "y0": y0, "y1": y1, "y2": y2, "y3": y3}
 
-    def _y_percentiles(self, y, channel, center):
-        # sees the values close tto the calculated max
-        mask = np.abs(channel.astype(np.int16) - center) <= 2
+    def _y_percentiles(self, y, channel, center, ch_lo, ch_hi):
+        # sees the values close to the calculated bound within valid skin range
+        mask = (np.abs(channel.astype(np.int16) - center) <= 2) & (channel >= ch_lo) & (channel <= ch_hi)
         ys = y[mask]
         if ys.size < 10:
             return 80, 180

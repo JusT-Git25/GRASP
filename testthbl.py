@@ -1,75 +1,27 @@
 import cv2
 import numpy as np
 from collections import deque
-from scipy.signal import find_peaks
 from skinDetect import SkinDetector
+from hand_utils import (
+    elliptical_kernel,
+    clean_hand_mask,
+    largest_contour,
+    find_fingertips,
+)
 
 # ---------------- parameters ----------------
-SEED_DILATE = 3      
-SKIN_CLOSE  = 3      
-JOIN_K      = 5      
-MIN_AREA    = 600    # ignore blobs smaller than this
+SEED_DILATE = 3
+SKIN_CLOSE = 3
+JOIN_K = 5
+MIN_AREA = 600    # ignore blobs smaller than this
 
 SMOOTH_SIGMA = 3     # smoothing of the distance signal
-MIN_REACH    = 1.5   # a tip must be this many palm radii from the palm center
-PROMINENCE   = 0.4   # and stick out this many palm radii above its valleys
+MIN_REACH = 1.5      # a tip must be this many palm radii from the palm center
+PROMINENCE = 0.4     # and stick out this many palm radii above its valleys
 
-K_SEED = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SEED_DILATE, SEED_DILATE))
-K_SKIN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SKIN_CLOSE, SKIN_CLOSE))
-K_JOIN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (JOIN_K, JOIN_K))
-
-
-# ---------------- mask cleanup ----------------
-def fill_enclosed(mask):
-    """Fill holes that are completely surrounded by the mask."""
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    filled = np.zeros_like(mask)
-    cv2.drawContours(filled, contours, -1, 255, thickness=cv2.FILLED)
-    return filled
-
-
-def clean_hand_mask(mask):
-    mask = fill_enclosed(mask)                           # holes inside the hand
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, K_JOIN)  # small cracks
-    mask = fill_enclosed(mask)                           # holes created by closing
-    return cv2.medianBlur(mask, 3)                       # smooth jagged edges
-
-
-def largest_contour(mask):
-    """The biggest blob above MIN_AREA, or None. Assumed to be the hand."""
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    contours = [c for c in contours if cv2.contourArea(c) >= MIN_AREA]
-    return max(contours, key=cv2.contourArea) if contours else None
-
-
-# ---------------- fingertip detection ----------------
-def smooth_circular(signal, sigma):
-    radius = int(3 * sigma)
-    kernel = cv2.getGaussianKernel(2 * radius + 1, sigma).ravel()
-    padded = np.pad(signal, radius, mode="wrap")
-    return np.convolve(padded, kernel, mode="valid")
-
-
-def find_fingertips(contour, mask):
-    points = contour.reshape(-1, 2)
-
-    # 1. Palm center = the point deepest inside the hand.
-    #    Its distance to the edge is also the palm radius.
-    dist_map = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
-    _, palm_radius, _, palm_center = cv2.minMaxLoc(dist_map)
-
-    # 2. Distance from every outline point to the palm center.
-    distances = np.linalg.norm(points - palm_center, axis=1)
-
-    # 3. Smooth it so pixel noise doesn't create fake peaks.
-    distances = smooth_circular(distances, SMOOTH_SIGMA)
-
-    # 4. Peaks of the signal are the fingertips.
-    peaks, _ = find_peaks(distances,
-                          height=MIN_REACH * palm_radius,
-                          prominence=PROMINENCE * palm_radius)
-
-    return points[peaks], palm_center, palm_radius
+K_SEED = elliptical_kernel(SEED_DILATE)
+K_SKIN = elliptical_kernel(SKIN_CLOSE)
+K_JOIN = elliptical_kernel(JOIN_K)
 
 
 # ---------------- main loop ----------------
@@ -97,13 +49,18 @@ def main():
 
         skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, K_SKIN)
         combined = cv2.bitwise_and(skin, seed)
-        hand_mask = clean_hand_mask(combined)
+        hand_mask = clean_hand_mask(combined, join_kernel=K_JOIN, blur_k=3)
 
         # find the hand and its fingertips
         out = frame.copy()
-        contour = largest_contour(hand_mask)
+        contour = largest_contour(hand_mask, min_area=MIN_AREA)
         if contour is not None:
-            tips, center, radius = find_fingertips(contour, hand_mask)
+            tips, center, radius = find_fingertips(
+                contour, hand_mask,
+                smooth_sigma=SMOOTH_SIGMA,
+                min_reach=MIN_REACH,
+                prominence=PROMINENCE,
+            )
             recent_counts.append(len(tips))
 
             cv2.drawContours(out, [contour], -1, (0, 255, 0), 2)

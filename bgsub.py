@@ -30,7 +30,8 @@ class FrozenBackground:
         # 1. foreground = where the frame differs from the clean background
         diff = np.abs(cur - self._bg).max(axis=2)
         motion = (diff > self.diff_thresh).astype(np.uint8) * 255
-       
+        if self.median_k and self.median_k >= 3 and self.median_k % 2 == 1:
+            motion = cv2.medianBlur(motion, self.median_k)
 
         # 2. freeze the background around the last known hand
         if hand_mask is None:
